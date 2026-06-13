@@ -1,0 +1,753 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Ch 6: TSDB Internals — Loki, Inside Out</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="./styles.css">
+  <!-- CDN libs used by THIS chapter only: D3 (diagrams), Popper+Tippy (tooltips) -->
+  <script src="https://cdn.jsdelivr.net/npm/d3@7/dist/d3.min.js"></script>
+  <script src="https://unpkg.com/@popperjs/core@2/dist/umd/popper.min.js"></script>
+  <script src="https://unpkg.com/tippy.js@6/dist/tippy-bundle.umd.min.js"></script>
+  <style>
+    /* ---------- chapter-specific styles ---------- */
+
+    /* heritage table */
+    .heritage-table td:first-child { color: var(--text-secondary); white-space: nowrap; }
+    .heritage-table .prom { color: var(--accent-orange); }
+    .heritage-table .loki3 { color: var(--accent-green); }
+
+    /* index explorer */
+    .ex-grid { display: grid; grid-template-columns: 1.05fr 0.95fr 1.1fr; gap: 1rem; align-items: start; }
+    @media (max-width: 980px) { .ex-grid { grid-template-columns: 1fr; } }
+    .ex-col h3 { margin-top: 0; font-size: 1rem; }
+    .ex-col .col-kicker { font-family: var(--font-mono); font-size: 0.72rem; color: var(--text-muted); margin: 0 0 0.7rem; }
+    .series-card {
+      border: 1px solid var(--border); border-radius: var(--radius-sm);
+      background: var(--surface-raised); padding: 0.5rem 0.7rem; margin-bottom: 0.5rem;
+      transition: opacity 0.3s, border-color 0.3s, box-shadow 0.3s;
+    }
+    .series-card .sid { font-family: var(--font-mono); font-size: 0.78rem; color: var(--accent-green); }
+    .series-card.hit { border-color: var(--accent-orange); box-shadow: 0 0 8px rgba(249,115,22,0.35); }
+    .series-card.dim { opacity: 0.3; }
+    .mini-table { width: 100%; border-collapse: collapse; font-family: var(--font-mono); font-size: 0.74rem; }
+    .mini-table th { font-family: var(--font-display); font-size: 0.62rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-secondary); }
+    .mini-table td, .mini-table th { border: 1px solid var(--border); padding: 0.28rem 0.5rem; text-align: left; }
+    .mini-table tr.flash td { animation: rowflash 1.2s ease-out; }
+    @keyframes rowflash { 0% { background: rgba(249,115,22,0.3); } 100% { background: transparent; } }
+    .posting-row {
+      display: flex; align-items: center; gap: 0.45rem; flex-wrap: wrap;
+      padding: 0.32rem 0.45rem; border: 1px solid var(--border); border-radius: var(--radius-sm);
+      margin-bottom: 0.4rem; background: var(--surface-raised);
+      transition: border-color 0.3s, opacity 0.3s;
+    }
+    .posting-row.sel { border-color: var(--accent-blue); }
+    .posting-row.dim { opacity: 0.35; }
+    .posting-row .pname { font-family: var(--font-mono); font-size: 0.74rem; color: var(--text-secondary); min-width: 118px; }
+    .pid {
+      font-family: var(--font-mono); font-size: 0.74rem; min-width: 22px; text-align: center;
+      border: 1px solid var(--border); border-radius: 4px; padding: 0.06rem 0.2rem;
+      background: var(--surface); color: var(--text-primary); transition: all 0.25s;
+    }
+    .pid.common { border-color: var(--accent-orange); color: var(--accent-orange); font-weight: 500; }
+    .ex-result { margin-top: 0.8rem; min-height: 2.2em; font-family: var(--font-mono); font-size: 0.85rem; }
+    .chunkmeta { color: var(--accent-green); }
+
+    /* intersection race */
+    .race-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; }
+    @media (max-width: 860px) { .race-grid { grid-template-columns: 1fr; } }
+    .race-panel { border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 0.9rem 1rem; background: var(--surface-raised); }
+    .race-panel h4 { margin: 0 0 0.2rem; font-family: var(--font-display); font-size: 0.95rem; }
+    .race-panel .sub { font-family: var(--font-mono); font-size: 0.72rem; margin: 0 0 0.7rem; }
+    .race-bolt h4, .race-bolt .sub { color: var(--accent-purple); }
+    .race-tsdb h4, .race-tsdb .sub { color: var(--accent-green); }
+    .race-arr { display: flex; gap: 0.25rem; flex-wrap: wrap; margin: 0.3rem 0 0.55rem; }
+    .race-arr .arr-name { font-family: var(--font-mono); font-size: 0.72rem; color: var(--text-secondary); width: 100%; }
+    .rcell {
+      font-family: var(--font-mono); font-size: 0.78rem; min-width: 30px; min-height: 30px;
+      display: inline-flex; align-items: center; justify-content: center;
+      border: 1px solid var(--border); border-radius: 4px; background: var(--surface);
+      transition: all 0.15s; position: relative;
+    }
+    .rcell.cur { border-color: var(--accent-orange); background: rgba(249,115,22,0.18); }
+    .rcell.match { border-color: var(--accent-green); color: var(--accent-green); font-weight: 500; }
+    .rcell.done { opacity: 0.45; }
+    .rcell .ptr {
+      position: absolute; top: -16px; left: 50%; transform: translateX(-50%);
+      font-size: 0.66rem; color: var(--accent-blue); font-family: var(--font-mono);
+    }
+    .race-stat { font-family: var(--font-mono); font-size: 0.82rem; margin-top: 0.6rem; }
+    .race-stat b { font-size: 1.05rem; }
+    .race-bolt .race-stat b { color: var(--accent-purple); }
+    .race-tsdb .race-stat b { color: var(--accent-green); }
+    .race-rule { font-family: var(--font-mono); font-size: 0.7rem; color: var(--text-muted); line-height: 1.6; margin-top: 0.5rem; min-height: 3.2em; }
+
+    /* on-disk structure */
+    .disk-stack { display: flex; flex-direction: column; gap: 0.4rem; }
+    .disk-row {
+      display: flex; align-items: center; gap: 0.8rem; text-align: left;
+      border: 1px solid var(--border); border-radius: var(--radius-sm);
+      background: var(--surface-raised); color: var(--text-primary);
+      padding: 0.7rem 1rem; min-height: 50px; cursor: pointer; width: 100%;
+      font-family: var(--font-mono); font-size: 0.84rem;
+    }
+    .disk-row:hover { border-color: var(--text-secondary); }
+    .disk-row.sel { border-color: var(--accent-green); box-shadow: inset 3px 0 0 var(--accent-green); }
+    .disk-row .dr-side {
+      font-family: var(--font-display); font-size: 0.62rem; font-weight: 600;
+      text-transform: uppercase; letter-spacing: 0.07em; color: var(--text-secondary); min-width: 64px;
+    }
+    .stage-btns { display: flex; gap: 0.6rem; flex-wrap: wrap; align-items: center; }
+    .stage-note { font-family: var(--font-mono); font-size: 0.78rem; color: var(--accent-orange); min-height: 1.4em; margin-top: 0.5rem; }
+  </style>
+</head>
+<body data-chapter="6">
+  <div id="site-nav"></div>
+  <main class="container">
+    <div class="page-nav" data-page-nav></div>
+
+    <header class="chapter-header">
+      <p class="chapter-kicker">Chapter 6 of 10</p>
+      <h1>TSDB Internals — <span class="era-3x">The New Index Engine</span></h1>
+      <p class="lead">
+        Chapter 5 ended with five wounds the BoltDB index couldn't heal. The cure didn't have to be
+        invented — it was already running in millions of clusters. This chapter takes apart
+        <strong class="era-3x">TSDB</strong>: where it came from, how its inverted index and sorted
+        posting lists work, and why a multi-label query that cost a fortune in BoltDB costs almost
+        nothing here.
+      </p>
+      <p>
+        <span class="chip green">Loki 2.8+ / 3.x · TSDB era</span>
+        <span class="chip blue">interactive index explorer</span>
+        <span class="chip orange">algorithm race</span>
+      </p>
+    </header>
+
+    <!-- ==================== SECTION 1: WHERE TSDB CAME FROM ==================== -->
+    <section class="section reveal" id="heritage" aria-labelledby="her-heading">
+      <h2 id="her-heading">1 · Where TSDB came from</h2>
+      <p>
+        TSDB was created by the <strong>Prometheus</strong> team to store metric time series.
+        Look at a Prometheus series and a Loki stream side by side — they are structurally
+        <em>almost the same thing</em>:
+      </p>
+      <div class="table-wrap">
+        <table class="data-table heritage-table">
+          <thead><tr><th></th><th class="prom">Prometheus metric</th><th class="loki3">Loki log stream</th></tr></thead>
+          <tbody>
+            <tr><td>Identifier</td><td><code>{__name__="http_requests", app="nginx", env="prod"}</code></td><td><code>{app="nginx", env="prod"}</code></td></tr>
+            <tr><td>Data</td><td>Float64 value + timestamp, per sample</td><td>String log line + timestamp, per entry</td></tr>
+            <tr><td>Cardinality</td><td>Thousands of unique label sets</td><td>Thousands to millions of unique label sets</td></tr>
+            <tr><td>Query model</td><td>PromQL: select by labels, aggregate</td><td>LogQL: select by labels, filter content</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="callout era3">
+        <div class="callout-title">The recognition</div>
+        The Loki team saw this structural similarity and adapted Prometheus's battle-tested TSDB index
+        format for log stream indexing. The same index structure that makes Prometheus fast also makes
+        Loki fast — a decade of production hardening, inherited for free.
+        <span class="badge-source">Source: grafana.com/docs/loki/latest/operations/storage/tsdb/</span>
+      </div>
+    </section>
+
+    <!-- ==================== SECTION 2: INDEX EXPLORER ==================== -->
+    <section class="section reveal" id="explorer" aria-labelledby="ex-heading">
+      <h2 id="ex-heading">2 · The inverted index — build it yourself</h2>
+      <p>
+        A TSDB index has three levels. Press the button to construct each level from six example
+        streams and watch how raw label strings become a queryable structure.
+      </p>
+      <div class="viz" id="ex-viz">
+        <div class="stage-btns">
+          <button class="btn btn-primary" id="ex-build" aria-label="Build the next index level">Build level 1 — Symbols Table ▸</button>
+          <button class="btn btn-ghost" id="ex-reset" aria-label="Reset the index explorer">↺ Reset</button>
+          <span class="chapter-progress" id="ex-stage-label" aria-live="polite">level 0 of 3 built</span>
+        </div>
+        <div class="stage-note" id="ex-note" aria-live="polite"></div>
+
+        <div class="ex-grid" style="margin-top:1rem">
+          <div class="ex-col">
+            <h3>The 6 streams</h3>
+            <p class="col-kicker">raw input — unique label sets</p>
+            <div id="ex-series"></div>
+          </div>
+          <div class="ex-col">
+            <h3>Level 1 · Symbols <span class="era-3x">+</span> Level 2 · Series</h3>
+            <p class="col-kicker">deduplicated strings → numeric IDs → series records</p>
+            <div id="ex-symbols"><p class="text-muted" style="font-size:0.82rem">Not built yet.</p></div>
+            <div id="ex-records" style="margin-top:0.8rem"></div>
+          </div>
+          <div class="ex-col">
+            <h3>Level 3 · Posting Lists</h3>
+            <p class="col-kicker">label=value → sorted list of series IDs</p>
+            <div id="ex-postings"><p class="text-muted" style="font-size:0.82rem">Not built yet.</p></div>
+          </div>
+        </div>
+        <div class="explain-panel" id="ex-explain">
+          <span class="text-muted">Each level you build gets explained here.</span>
+        </div>
+      </div>
+
+      <h3 id="exq-heading">Now query it — click label chips</h3>
+      <p>
+        Select one or more labels. Watch the matching posting lists light up and intersect —
+        the result is the exact set of streams to read, found <em>without scanning anything</em>.
+      </p>
+      <div class="viz" id="exq-viz">
+        <div id="exq-chips" aria-label="Label filters — click to toggle"></div>
+        <div class="ex-result" id="exq-result" aria-live="polite"><span class="text-muted">Build all 3 levels above first, then pick a label.</span></div>
+      </div>
+
+      <div class="callout insight">
+        <div class="callout-title">★ Chunk metadata lives in the index</div>
+        Unlike BoltDB, every chunk reference inside a TSDB series record carries the chunk's
+        <strong class="chunkmeta">byte size and line count</strong>. The Query Frontend can ask
+        "how much data does this query touch?" and get an answer <em>in milliseconds</em> by reading
+        only the index — no chunk is fetched. This single field is what makes
+        <strong>Dynamic Query Sharding</strong> possible (Chapter 7).
+        <span class="badge-source">Source: grafana.com/docs/loki/latest/operations/storage/tsdb/</span>
+      </div>
+    </section>
+
+    <!-- ==================== SECTION 3: INTERSECTION RACE ==================== -->
+    <section class="section reveal" id="race" aria-labelledby="race-heading">
+      <h2 id="race-heading">3 · The intersection algorithm — race them</h2>
+      <p>
+        Both indexes must answer the same question: <em>which series appear in BOTH result sets?</em>
+        BoltDB holds arbitrary result sets and compares pair by pair. TSDB keeps posting lists
+        <strong>sorted</strong>, so two pointers can walk both lists once — like the merge step of
+        merge-sort. Press play and watch the comparison counters.
+      </p>
+      <div class="viz">
+        <div class="viz-controls">
+          <button class="btn btn-primary" id="race-run" aria-label="Run the intersection race">▶ Race them</button>
+          <button class="btn btn-ghost" id="race-reset" aria-label="Reset the race">↺ Reset</button>
+        </div>
+        <div class="race-grid">
+          <div class="race-panel race-bolt">
+            <h4>BoltDB — scan + in-memory merge</h4>
+            <p class="sub">unsorted result sets · nested-loop comparison · O(|A| × |B|)</p>
+            <div class="race-arr" id="rb-a" aria-label="BoltDB result set A"></div>
+            <div class="race-arr" id="rb-b" aria-label="BoltDB result set B"></div>
+            <div class="race-arr" id="rb-out" aria-label="BoltDB intersection output"></div>
+            <div class="race-stat">comparisons: <b id="rb-count">0</b> <span id="rb-flag"></span></div>
+            <div class="race-rule">check EVERY element of A against EVERY element of B — order tells you nothing, so nothing can be skipped.</div>
+          </div>
+          <div class="race-panel race-tsdb">
+            <h4>TSDB — sorted two-pointer merge</h4>
+            <p class="sub">sorted posting lists · single pass · O(|A| + |B|)</p>
+            <div class="race-arr" id="rt-a" aria-label="TSDB posting list A"></div>
+            <div class="race-arr" id="rt-b" aria-label="TSDB posting list B"></div>
+            <div class="race-arr" id="rt-out" aria-label="TSDB intersection output"></div>
+            <div class="race-stat">comparisons: <b id="rt-count">0</b> <span id="rt-flag"></span></div>
+            <div class="race-rule" id="rt-rule">if A[a] &lt; B[b] → advance a · if A[a] &gt; B[b] → advance b · if equal → emit, advance both</div>
+          </div>
+        </div>
+        <p class="viz-caption" id="race-verdict"></p>
+      </div>
+      <div class="callout era3">
+        <div class="callout-title">At production scale</div>
+        For a query matching 1,000 series in posting list A and 800 in posting list B:
+        BoltDB worst case = <strong class="era-2x">800,000 comparisons</strong>. TSDB =
+        <strong class="era-3x">1,800 comparisons</strong>. At scale, this is the difference between
+        a 10&nbsp;ms query and a 10-second query — and it compounds with every extra label.
+      </div>
+    </section>
+
+    <!-- ==================== SECTION 4: ON-DISK STRUCTURE ==================== -->
+    <section class="section reveal" id="disk" aria-labelledby="disk-heading">
+      <h2 id="disk-heading">4 · The TSDB index block on disk</h2>
+      <p>
+        Everything you just built lives in one immutable file. Click each section to see what's
+        inside and how a query uses it. (Simplified from the Prometheus TSDB index format, adapted by Loki.)
+      </p>
+      <div class="grid-2">
+        <div class="disk-stack" id="disk-stack" role="group" aria-label="TSDB index block sections — activate any section to inspect it"></div>
+        <div>
+          <div class="explain-panel" id="disk-explain" style="position:sticky; top:80px;">
+            <div class="label">Section</div>
+            <p class="text-secondary" style="margin-bottom:0">Click a section of the index block to inspect it.</p>
+          </div>
+          <p style="margin-top:1rem">
+            <span class="badge-source">Source: github.com/prometheus/prometheus — tsdb/docs/format/index.md</span><br>
+            <span class="badge-source">Source: grafana.com/docs/loki/latest/operations/storage/tsdb/</span>
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== WRAP-UP ==================== -->
+    <section class="section reveal" aria-label="Chapter wrap-up">
+      <h2>What you now know</h2>
+      <div class="grid-3">
+        <div class="card">
+          <div class="label era-3x">The structure</div>
+          <p>Symbols deduplicate strings into integer IDs; series records map each stream to its labels
+          and chunk refs; posting lists invert that — label=value → sorted series IDs.</p>
+        </div>
+        <div class="card">
+          <div class="label data-active">The algorithm</div>
+          <p>Sorted posting lists turn label intersection from a nested-loop merge into a linear
+          two-pointer walk: O(|A|+|B|) instead of O(|A|×|B|).</p>
+        </div>
+        <div class="card">
+          <div class="label path-read">The superpower</div>
+          <p>Chunk size + line count stored <em>in the index</em> means Loki can estimate a query's cost
+          without touching data — the key to Dynamic Query Sharding in Chapter 7.</p>
+        </div>
+      </div>
+    </section>
+
+    <div class="page-nav" data-page-nav></div>
+  </main>
+  <div id="site-footer"></div>
+  <script src="./nav.js"></script>
+  <script>
+  // ============================================================
+  // CHAPTER 6 — TSDB Internals
+  // ============================================================
+  // Source: https://grafana.com/docs/loki/latest/operations/storage/tsdb/
+  // Source: https://github.com/prometheus/prometheus/blob/main/tsdb/docs/format/index.md
+  'use strict';
+  var S = window.LokiShared, C = S.COLORS, RM = S.reducedMotion();
+  function dur(ms) { return RM ? 0 : ms; }
+  function el(id) { return document.getElementById(id); }
+
+  // The 6 example streams from the chapter spec
+  var SERIES = [
+    { id: 1, labels: { app: 'nginx',  env: 'prod',    region: 'us-east' } },
+    { id: 2, labels: { app: 'nginx',  env: 'staging', region: 'us-east' } },
+    { id: 3, labels: { app: 'api',    env: 'prod',    region: 'us-east' } },
+    { id: 4, labels: { app: 'api',    env: 'prod',    region: 'eu-west' } },
+    { id: 5, labels: { app: 'worker', env: 'prod',    region: 'us-east' } },
+    { id: 6, labels: { app: 'worker', env: 'staging', region: 'eu-west' } }
+  ];
+  // Fake chunk metadata per series — THE key TSDB difference: size + line count in the index
+  var CHUNKMETA = {
+    1: [['c_101', '1.4MB', '9,812'], ['c_102', '1.5MB', '11,002']],
+    2: [['c_201', '0.6MB', '4,107']],
+    3: [['c_301', '1.5MB', '12,344'], ['c_302', '1.1MB', '8,755']],
+    4: [['c_401', '0.9MB', '6,210']],
+    5: [['c_501', '1.5MB', '13,030']],
+    6: [['c_601', '0.3MB', '1,944']]
+  };
+
+  // Derived: symbols table (dedup, in encounter order) and posting lists
+  var SYMBOLS = [], SYMID = {};
+  SERIES.forEach(function (s) {
+    Object.keys(s.labels).forEach(function (k) {
+      [k, s.labels[k]].forEach(function (str) {
+        if (!(str in SYMID)) { SYMID[str] = SYMBOLS.length + 1; SYMBOLS.push(str); }
+      });
+    });
+  });
+  var POSTINGS = {}; // 'app=nginx' -> [1,2]
+  SERIES.forEach(function (s) {
+    Object.keys(s.labels).forEach(function (k) {
+      var key = k + '=' + s.labels[k];
+      (POSTINGS[key] = POSTINGS[key] || []).push(s.id);
+    });
+  });
+  var POSTING_KEYS = Object.keys(POSTINGS).sort();
+
+  function lstr(labels) {
+    return '{' + Object.keys(labels).map(function (k) { return k + '="' + labels[k] + '"'; }).join(', ') + '}';
+  }
+
+  // ============================================================
+  // --- Section A: Index Explorer (3 build stages + chip query) ---
+  // ============================================================
+  (function () {
+    var stage = 0;
+    var buildBtn = el('ex-build'), note = el('ex-note'), explain = el('ex-explain');
+    var BTN_LABELS = [
+      'Build level 1 — Symbols Table ▸',
+      'Build level 2 — Series Records ▸',
+      'Build level 3 — Posting Lists ▸',
+      'Index complete ✓ — query it below'
+    ];
+    var EXPLAINS = [
+      '<div class="label" style="color:var(--accent-green)">Level 1 — Symbols Table</div><p style="margin:0.4rem 0 0;font-size:0.9rem">Every unique label name and value is stored <strong>exactly once</strong> and assigned a numeric ID. Why? Because <code>"prod"</code> and <code>"app"</code> repeat across millions of series — storing 4-byte integers instead of strings, millions of times, saves enormous space. Notice <code>prod</code> appears in 4 streams but gets <strong>one</strong> symbol.</p>',
+      '<div class="label" style="color:var(--accent-green)">Level 2 — Series Records</div><p style="margin:0.4rem 0 0;font-size:0.9rem">Each unique label set (= stream) gets a <strong>series ID</strong>. The record stores its labels <em>as symbol ID pairs</em> (hover them) plus references to all its chunks — and critically, each chunk ref includes the chunk\'s <strong class="chunkmeta">byte size and line count</strong>. That metadata is what enables dynamic query sharding without reading any data.</p>',
+      '<div class="label" style="color:var(--accent-green)">Level 3 — Posting Lists</div><p style="margin:0.4rem 0 0;font-size:0.9rem">The inversion: for every <code>label=value</code> pair, a <strong>sorted</strong> list of all series IDs that carry it. "Which streams are <code>env=prod</code>?" is now a single lookup — no scan. And because the lists are sorted, combining them is linear (see the race below).</p>'
+    ];
+
+    function renderSeries() {
+      el('ex-series').innerHTML = SERIES.map(function (s) {
+        return '<div class="series-card" id="sc-' + s.id + '">' +
+          '<span class="sid">Series ' + s.id + '</span> ' +
+          '<span class="mono" style="font-size:0.76rem">' + lstr(s.labels) + '</span></div>';
+      }).join('');
+    }
+
+    function buildSymbols() {
+      var rows = SYMBOLS.map(function (str, i) {
+        return '<tr data-i="' + i + '" style="opacity:0"><td>' + (i + 1) + '</td><td>"' + str + '"</td></tr>';
+      }).join('');
+      el('ex-symbols').innerHTML =
+        '<table class="mini-table" aria-label="Symbols table: string to numeric ID"><thead><tr><th>ID</th><th>symbol</th></tr></thead><tbody>' + rows + '</tbody></table>';
+      var trs = el('ex-symbols').querySelectorAll('tbody tr');
+      trs.forEach(function (tr, i) {
+        setTimeout(function () {
+          tr.style.transition = 'opacity 0.3s';
+          tr.style.opacity = 1;
+          tr.classList.add('flash');
+          note.textContent = '"' + SYMBOLS[i] + '" → symbol ID ' + (i + 1) +
+            (SYMBOLS[i] === 'prod' ? '  (used by 4 streams — stored once)' : '');
+        }, dur(i * 260));
+      });
+      setTimeout(function () { note.textContent = '10 unique strings — instead of 36 stored label strings across 6 series.'; }, dur(SYMBOLS.length * 260 + 200));
+    }
+
+    function symRef(k, v) {
+      return '<span class="sym-ref" data-tippy-content="' + k + ' → ' + SYMID[k] + ', ' + v + ' → ' + SYMID[v] +
+        '" style="border-bottom:1px dotted var(--text-muted);cursor:help">(' + SYMID[k] + ',' + SYMID[v] + ')</span>';
+    }
+
+    function buildRecords() {
+      var rows = SERIES.map(function (s) {
+        var syms = Object.keys(s.labels).map(function (k) { return symRef(k, s.labels[k]); }).join(' ');
+        var chunks = CHUNKMETA[s.id].map(function (c) {
+          return c[0] + ' <span class="chunkmeta">(' + c[1] + ' · ' + c[2] + ' lines)</span>';
+        }).join('<br>');
+        return '<tr style="opacity:0"><td>' + s.id + '</td><td>' + syms + '</td><td>' + chunks + '</td></tr>';
+      }).join('');
+      el('ex-records').innerHTML =
+        '<table class="mini-table" aria-label="Series records: series ID, labels as symbol IDs, chunk references with size and line count"><thead><tr><th>series</th><th>labels (sym IDs)</th><th>chunk refs + metadata</th></tr></thead><tbody>' + rows + '</tbody></table>';
+      var trs = el('ex-records').querySelectorAll('tbody tr');
+      trs.forEach(function (tr, i) {
+        setTimeout(function () {
+          tr.style.transition = 'opacity 0.3s'; tr.style.opacity = 1; tr.classList.add('flash');
+          note.textContent = lstr(SERIES[i].labels) + ' → series ID ' + SERIES[i].id;
+        }, dur(i * 300));
+      });
+      setTimeout(function () {
+        note.textContent = 'Green metadata = chunk size + line count, stored IN the index. BoltDB never had this.';
+        if (window.tippy) tippy('.sym-ref', { theme: 'loki', touch: ['hold', 300] });
+      }, dur(SERIES.length * 300 + 200));
+    }
+
+    function buildPostings() {
+      el('ex-postings').innerHTML = POSTING_KEYS.map(function (key) {
+        var ids = POSTINGS[key].map(function (id) { return '<span class="pid" data-id="' + id + '">' + id + '</span>'; }).join('');
+        return '<div class="posting-row" data-key="' + key + '" style="opacity:0"><span class="pname">' + key + '</span> → ' + ids + '</div>';
+      }).join('');
+      var rows = el('ex-postings').querySelectorAll('.posting-row');
+      rows.forEach(function (r, i) {
+        setTimeout(function () {
+          r.style.transition = 'opacity 0.3s'; r.style.opacity = 1;
+          note.textContent = POSTING_KEYS[i] + ' → [' + POSTINGS[POSTING_KEYS[i]].join(', ') + ']  (sorted!)';
+        }, dur(i * 280));
+      });
+      setTimeout(function () { note.textContent = 'Every list is sorted by series ID — that ordering is the whole trick.'; }, dur(rows.length * 280 + 200));
+    }
+
+    function reset() {
+      stage = 0;
+      buildBtn.textContent = BTN_LABELS[0];
+      buildBtn.disabled = false;
+      el('ex-stage-label').textContent = 'level 0 of 3 built';
+      el('ex-symbols').innerHTML = '<p class="text-muted" style="font-size:0.82rem">Not built yet.</p>';
+      el('ex-records').innerHTML = '';
+      el('ex-postings').innerHTML = '<p class="text-muted" style="font-size:0.82rem">Not built yet.</p>';
+      explain.innerHTML = '<span class="text-muted">Each level you build gets explained here.</span>';
+      note.textContent = '';
+      renderSeries();
+      renderChips();
+      el('exq-result').innerHTML = '<span class="text-muted">Build all 3 levels above first, then pick a label.</span>';
+      selected = {};
+    }
+
+    buildBtn.addEventListener('click', function () {
+      if (stage >= 3) return;
+      [buildSymbols, buildRecords, buildPostings][stage]();
+      explain.innerHTML = EXPLAINS[stage];
+      stage++;
+      el('ex-stage-label').textContent = 'level ' + stage + ' of 3 built';
+      buildBtn.textContent = BTN_LABELS[stage];
+      if (stage >= 3) { buildBtn.disabled = true; renderChips(); }
+    });
+    el('ex-reset').addEventListener('click', reset);
+
+    // ---------- chip query ----------
+    var selected = {};
+    function renderChips() {
+      var box = el('exq-chips');
+      box.innerHTML = POSTING_KEYS.map(function (key) {
+        var on = !!selected[key];
+        return '<button class="chip clickable' + (on ? ' selected' : '') + '" data-key="' + key +
+          '" aria-pressed="' + on + '" aria-label="Toggle filter ' + key + '"' +
+          (stage < 3 ? ' disabled style="opacity:0.4"' : '') + '>' + key + '</button>';
+      }).join('');
+      box.querySelectorAll('.chip').forEach(function (ch) {
+        ch.addEventListener('click', function () {
+          var k = ch.getAttribute('data-key');
+          if (selected[k]) delete selected[k]; else selected[k] = true;
+          renderChips();
+          runQuery();
+        });
+      });
+    }
+
+    function runQuery() {
+      var keys = Object.keys(selected).sort();
+      var postRows = el('ex-postings').querySelectorAll('.posting-row');
+      var resBox = el('exq-result');
+
+      // reset visuals
+      postRows.forEach(function (r) {
+        r.classList.remove('sel', 'dim');
+        r.querySelectorAll('.pid').forEach(function (p) { p.classList.remove('common'); });
+      });
+      SERIES.forEach(function (s) {
+        var card = el('sc-' + s.id);
+        if (card) card.classList.remove('hit', 'dim');
+      });
+
+      if (!keys.length) {
+        resBox.innerHTML = '<span class="text-muted">Pick one or more labels.</span>';
+        return;
+      }
+
+      // sorted-merge intersection across all selected lists (the real algorithm)
+      var result = POSTINGS[keys[0]].slice();
+      for (var i = 1; i < keys.length; i++) {
+        var a = result, b = POSTINGS[keys[i]], out = [], x = 0, y = 0;
+        while (x < a.length && y < b.length) {
+          if (a[x] === b[y]) { out.push(a[x]); x++; y++; }
+          else if (a[x] < b[y]) x++;
+          else y++;
+        }
+        result = out;
+      }
+
+      postRows.forEach(function (r) {
+        var key = r.getAttribute('data-key');
+        if (selected[key]) {
+          r.classList.add('sel');
+          r.querySelectorAll('.pid').forEach(function (p) {
+            if (result.indexOf(+p.getAttribute('data-id')) >= 0) p.classList.add('common');
+          });
+        } else {
+          r.classList.add('dim');
+        }
+      });
+      SERIES.forEach(function (s) {
+        el('sc-' + s.id).classList.add(result.indexOf(s.id) >= 0 ? 'hit' : 'dim');
+      });
+
+      var q = '{' + keys.map(function (k) { var p = k.split('='); return p[0] + '="' + p[1] + '"'; }).join(', ') + '}';
+      if (result.length) {
+        var bytes = result.reduce(function (acc, id) {
+          return acc + CHUNKMETA[id].reduce(function (a2, c) { return a2 + parseFloat(c[1]); }, 0);
+        }, 0);
+        resBox.innerHTML = '<span class="path-read">' + q + '</span> → ∩ of ' + keys.length +
+          ' sorted list' + (keys.length > 1 ? 's' : '') + ' → series <strong style="color:var(--accent-orange)">[' +
+          result.join(', ') + ']</strong> · <span class="chunkmeta">~' + bytes.toFixed(1) +
+          ' MB of chunks — known from the index alone</span>';
+      } else {
+        resBox.innerHTML = '<span class="path-read">' + q + '</span> → ∩ = <strong>∅</strong> — no stream carries all selected labels. Answered without touching a single chunk.';
+      }
+    }
+
+    reset();
+  })();
+
+  // ============================================================
+  // --- Section B: Intersection race (nested loop vs two-pointer) ---
+  // ============================================================
+  (function () {
+    var A = [1, 2, 5, 8, 11, 12, 17, 23];
+    var B = [1, 3, 4, 7, 11, 14, 17, 21];
+    // "unsorted" display order for the BoltDB side (deterministic shuffle)
+    var A_SH = [8, 1, 17, 5, 23, 2, 12, 11];
+    var B_SH = [14, 7, 1, 21, 3, 17, 4, 11];
+    var COMMON = [1, 11, 17];
+    var timers = [];
+    var running = false;
+
+    function cells(boxId, arr, name) {
+      el(boxId).innerHTML = '<span class="arr-name">' + name + '</span>' +
+        arr.map(function (v, i) { return '<span class="rcell" id="' + boxId + '-' + i + '">' + v + '</span>'; }).join('');
+    }
+    function outBox(boxId, name) {
+      el(boxId).innerHTML = '<span class="arr-name">' + name + '</span><span class="text-muted mono" style="font-size:0.78rem" id="' + boxId + '-list">—</span>';
+    }
+    function reset() {
+      timers.forEach(clearTimeout); timers = [];
+      running = false;
+      cells('rb-a', A_SH, 'result set A (8 refs, unsorted)');
+      cells('rb-b', B_SH, 'result set B (8 refs, unsorted)');
+      outBox('rb-out', 'intersection:');
+      cells('rt-a', A, 'posting list A (sorted)');
+      cells('rt-b', B, 'posting list B (sorted)');
+      outBox('rt-out', 'intersection:');
+      el('rb-count').textContent = '0';
+      el('rt-count').textContent = '0';
+      el('rb-flag').textContent = '';
+      el('rt-flag').textContent = '';
+      el('race-verdict').textContent = '';
+    }
+
+    function setCur(boxId, i, on) {
+      var c = el(boxId + '-' + i);
+      if (c) c.classList.toggle('cur', on);
+    }
+    function mark(boxId, i, cls) {
+      var c = el(boxId + '-' + i);
+      if (c) c.classList.add(cls);
+    }
+    function emit(boxId, v) {
+      var list = el(boxId + '-list');
+      list.textContent = (list.textContent === '—' ? '' : list.textContent + ', ') + v;
+      list.style.color = C.green;
+    }
+    function ptr(boxId, i, name) {
+      el(boxId).querySelectorAll('.ptr').forEach(function (p) { p.remove(); });
+      var c = el(boxId + '-' + i);
+      if (c) {
+        var sp = document.createElement('span');
+        sp.className = 'ptr'; sp.textContent = name;
+        c.appendChild(sp);
+      }
+    }
+
+    function verdict() {
+      el('race-verdict').textContent =
+        'Same answer — [1, 11, 17] — but BoltDB needed 64 comparisons where TSDB needed ' +
+        el('rt-count').textContent + '. Scale the lists to 1,000 × 800 and that gap becomes 800,000 vs ~1,800.';
+    }
+
+    function run() {
+      if (running) return;
+      reset();
+      running = true;
+
+      if (RM) { // reduced motion: jump straight to final state
+        el('rb-count').textContent = '64';
+        el('rt-count').textContent = '12';
+        COMMON.forEach(function (v) {
+          emit('rb-out', v); emit('rt-out', v);
+          mark('rb-a', A_SH.indexOf(v), 'match'); mark('rb-b', B_SH.indexOf(v), 'match');
+          mark('rt-a', A.indexOf(v), 'match'); mark('rt-b', B.indexOf(v), 'match');
+        });
+        el('rb-flag').textContent = '— O(|A|×|B|)';
+        el('rt-flag').textContent = '— O(|A|+|B|) ✓';
+        verdict();
+        running = false;
+        return;
+      }
+
+      // BoltDB nested loop: 64 comparisons, one every 70ms (~4.5s total)
+      var pairs = [];
+      A_SH.forEach(function (a, i) { B_SH.forEach(function (b, j) { pairs.push([i, j, a, b]); }); });
+      pairs.forEach(function (p, n) {
+        timers.push(setTimeout(function () {
+          el('rb-a').querySelectorAll('.rcell').forEach(function (c) { c.classList.remove('cur'); });
+          el('rb-b').querySelectorAll('.rcell').forEach(function (c) { c.classList.remove('cur'); });
+          setCur('rb-a', p[0], true);
+          setCur('rb-b', p[1], true);
+          el('rb-count').textContent = String(n + 1);
+          if (p[2] === p[3]) {
+            mark('rb-a', p[0], 'match'); mark('rb-b', p[1], 'match');
+            emit('rb-out', p[2]);
+          }
+          if (n === pairs.length - 1) {
+            el('rb-a').querySelectorAll('.rcell').forEach(function (c) { c.classList.remove('cur'); });
+            el('rb-b').querySelectorAll('.rcell').forEach(function (c) { c.classList.remove('cur'); });
+            el('rb-flag').textContent = '— O(|A|×|B|)';
+          }
+        }, 70 * n));
+      });
+
+      // TSDB two-pointer: precompute steps, one every 280ms
+      var steps = [], x = 0, y = 0;
+      while (x < A.length && y < B.length) {
+        var act;
+        if (A[x] === B[y]) act = 'emit';
+        else if (A[x] < B[y]) act = 'a';
+        else act = 'b';
+        steps.push([x, y, act, A[x]]);
+        if (act === 'emit') { x++; y++; }
+        else if (act === 'a') x++;
+        else y++;
+      }
+      var rules = {
+        a: 'A[a] < B[b] → advance a',
+        b: 'A[a] > B[b] → advance b',
+        emit: 'A[a] == B[b] → EMIT, advance both'
+      };
+      steps.forEach(function (st, n) {
+        timers.push(setTimeout(function () {
+          el('rt-a').querySelectorAll('.rcell').forEach(function (c, i) {
+            c.classList.toggle('cur', i === st[0]);
+            c.classList.toggle('done', i < st[0]);
+          });
+          el('rt-b').querySelectorAll('.rcell').forEach(function (c, i) {
+            c.classList.toggle('cur', i === st[1]);
+            c.classList.toggle('done', i < st[1]);
+          });
+          ptr('rt-a', st[0], 'a'); ptr('rt-b', st[1], 'b');
+          el('rt-count').textContent = String(n + 1);
+          el('rt-rule').innerHTML = '<strong style="color:var(--accent-blue)">' + rules[st[2]] + '</strong><br>' +
+            'A[a]=' + A[st[0]] + ' vs B[b]=' + B[st[1]];
+          if (st[2] === 'emit') {
+            mark('rt-a', st[0], 'match'); mark('rt-b', st[1], 'match');
+            emit('rt-out', st[3]);
+          }
+          if (n === steps.length - 1) {
+            el('rt-flag').textContent = '— O(|A|+|B|) ✓ finished in ' + steps.length + ' steps';
+            el('rt-a').querySelectorAll('.rcell').forEach(function (c) { c.classList.remove('cur'); });
+            el('rt-b').querySelectorAll('.rcell').forEach(function (c) { c.classList.remove('cur'); });
+            el('rt-a').querySelectorAll('.ptr').forEach(function (p) { p.remove(); });
+            el('rt-b').querySelectorAll('.ptr').forEach(function (p) { p.remove(); });
+          }
+        }, 280 * n));
+      });
+
+      timers.push(setTimeout(function () { verdict(); running = false; }, Math.max(70 * pairs.length, 280 * steps.length) + 200));
+    }
+
+    el('race-run').addEventListener('click', run);
+    el('race-reset').addEventListener('click', reset);
+    // stop the animation if the section scrolls out of view (mobile battery)
+    S.onVisible(el('race'), {
+      exit: function () { if (running) { timers.forEach(clearTimeout); timers = []; running = false; } }
+    });
+    reset();
+  })();
+
+  // ============================================================
+  // --- Section C: On-disk index block (clickable stack) ---
+  // Source: https://github.com/prometheus/prometheus/blob/main/tsdb/docs/format/index.md
+  // ============================================================
+  (function () {
+    var SECTIONS = [
+      { side: 'header', label: 'Header — magic number · version', desc: '<strong>Header:</strong> a magic number identifying the file as a TSDB index, plus the format version. Same idea as the chunk MagicNumber in Chapter 4 — open the file, verify you\'re reading what you think you\'re reading.' },
+      { side: 'strings', label: 'Symbol Table — deduplicated strings', desc: '<strong>Symbol Table:</strong> every unique label name and value, stored once, referenced everywhere by numeric ID. <em>Query use:</em> translate the strings in your LogQL selector into symbol IDs before touching anything else — string comparison happens exactly once per query.' },
+      { side: 'series', label: 'Series Records — one per stream, with chunk refs', desc: '<strong>Series Records:</strong> for each series ID — its label set (as symbol IDs) and every chunk reference, <em>each carrying byte size and line count</em>. <em>Query use:</em> after the posting-list intersection gives you series IDs, these records tell you exactly which chunks to fetch and how expensive that will be.' },
+      { side: 'labels', label: 'Label Index — label name → sorted unique values', desc: '<strong>Label Index:</strong> for each label name, the sorted set of all values it takes. <em>Query use:</em> powers <code>label_values()</code> autocompletion in Grafana and regex matchers like <code>env=~"prod|staging"</code> — Loki expands the regex against this list, then unions the matching posting lists.' },
+      { side: 'postings', label: 'Postings — label=value → sorted series ID list', desc: '<strong>Postings:</strong> the inverted index you built above — one sorted series-ID list per label=value pair. <em>Query use:</em> the first stop for every selector. Intersect (AND) or union (OR/regex) the lists with two-pointer merges; the output is the exact series set, found in linear time.' },
+      { side: 'TOC', label: 'TOC — byte offsets to each section', desc: '<strong>Table of Contents:</strong> written at the end of the file — byte offsets of every section above. <em>Query use:</em> a reader seeks to the file end, reads the TOC, then jumps straight to the Postings or Series section it needs. One immutable file, random access, no server process — perfect for object storage.' }
+    ];
+    var stack = el('disk-stack'), explain = el('disk-explain');
+    SECTIONS.forEach(function (sec, i) {
+      var b = document.createElement('button');
+      b.className = 'disk-row';
+      b.setAttribute('aria-label', sec.label + ' — activate to inspect');
+      b.innerHTML = '<span class="dr-side">' + sec.side + '</span><span>' + sec.label + '</span>';
+      b.addEventListener('click', function () {
+        stack.querySelectorAll('.disk-row').forEach(function (r) { r.classList.remove('sel'); });
+        b.classList.add('sel');
+        explain.innerHTML = '<div class="label" style="color:var(--accent-green)">TSDB index block</div><p style="margin:0.4rem 0 0;font-size:0.9rem">' + sec.desc + '</p>';
+      });
+      stack.appendChild(b);
+    });
+  })();
+  </script>
+</body>
+</html>

@@ -1,0 +1,1097 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Ch 10: Deployment Modes — Loki, Inside Out</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="./styles.css">
+  <!-- CDN libs used by THIS chapter only: D3 (diagrams), Tippy (tooltips), Prism (YAML/bash) -->
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+  <style>
+    /* ---------- Chapter 10 specific styles ---------- */
+
+    /* Progressive-reveal mode columns */
+    .mode-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 1.1rem;
+      align-items: start;
+      margin-top: 1rem;
+    }
+    @media (max-width: 980px) { .mode-grid { grid-template-columns: 1fr; } }
+
+    .mode-col {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 1.1rem 1.1rem 1.3rem;
+      transition: opacity 0.55s ease, filter 0.55s ease;
+    }
+    .mode-col.locked {
+      opacity: 0.16;
+      filter: blur(2px) grayscale(0.7);
+      pointer-events: none;
+      user-select: none;
+    }
+    .mode-col h3 { margin-top: 0.1rem; margin-bottom: 0.15rem; }
+    .mode-tag {
+      font-family: var(--font-mono);
+      font-size: 0.74rem;
+      color: var(--text-secondary);
+    }
+    .mode-num {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 26px; height: 26px;
+      border-radius: 50%;
+      border: 1px solid var(--border);
+      background: var(--surface-raised);
+      font-family: var(--font-mono);
+      font-size: 0.8rem;
+      color: var(--accent-orange);
+      margin-bottom: 0.3rem;
+    }
+    .mode-svg-wrap {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 0.45rem;
+      margin: 0.9rem 0;
+    }
+    .mode-facts {
+      list-style: none;
+      padding: 0;
+      margin: 0.8rem 0 0;
+      font-size: 0.84rem;
+      color: var(--text-secondary);
+    }
+    .mode-facts li {
+      padding: 0.3rem 0;
+      border-bottom: 1px dashed var(--border);
+    }
+    .mode-facts li:last-child { border-bottom: none; }
+    .mode-facts strong { color: var(--text-primary); font-weight: 600; }
+    .mode-col .callout { margin: 1rem 0 0; padding: 0.7rem 0.9rem; font-size: 0.85rem; }
+
+    /* legend chips under the mode grid */
+    .path-legend { display: flex; flex-wrap: wrap; gap: 0.3rem; margin-top: 1rem; }
+
+    /* Prism blocks — keep them on-theme */
+    pre[class*="language-"] {
+      background: #10151c;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      margin: 0.8rem 0;
+      padding: 0.8rem 1rem;
+      font-size: 0.78rem;
+      line-height: 1.55;
+      text-shadow: none;
+    }
+    code[class*="language-"] { background: none; border: none; padding: 0; font-size: inherit; text-shadow: none; }
+
+    /* K8s resource table */
+    .k8s-comp-cell { display: flex; align-items: center; gap: 0.7rem; min-width: 190px; }
+    .k8s-comp-cell svg { flex: 0 0 auto; }
+    .k8s-note { display: block; font-family: var(--font-mono); font-size: 0.7rem; color: var(--text-muted); margin-top: 0.2rem; }
+
+    /* Decision flowchart */
+    #viz-flow g[role="button"] { cursor: pointer; }
+    #viz-flow g[role="button"]:focus { outline: 2px solid var(--accent-orange); outline-offset: 2px; }
+    #viz-flow g[role="button"]:focus:not(:focus-visible) { outline: none; }
+
+    /* "Which mode am I in?" pane switcher */
+    .mode-switch .btn[aria-pressed="true"] {
+      border-color: var(--accent-orange);
+      color: var(--accent-orange);
+      background: rgba(249, 115, 22, 0.12);
+    }
+    .mode-pane h4 { margin: 0.4rem 0 0.2rem; }
+  </style>
+</head>
+<body data-chapter="10">
+  <div id="site-nav"></div>
+  <main class="container">
+    <div class="page-nav" data-page-nav></div>
+
+    <header class="chapter-header">
+      <p class="chapter-kicker">Chapter 10 of 10</p>
+      <h1>Deployment Modes</h1>
+      <p class="lead">
+        Every chapter so far showed you Loki's components — distributors, ingesters, queriers,
+        compactors. Here is the twist: they all live in <em>one binary</em>. How many processes you
+        slice that binary into is a deployment decision, not an architecture change. This chapter
+        shows the three shapes Loki can take, what runs where in each, and how to pick one.
+      </p>
+    </header>
+
+    <!-- ============================================================
+         SECTION: One binary, the -target flag
+         ============================================================ -->
+    <section class="section reveal">
+      <h2>One Binary, Three Shapes</h2>
+      <p>
+        The same <code>loki</code> executable can be the whole system or a single component. The
+        <code>-target=</code> flag (or <code>target:</code> in YAML) decides which components wake up
+        inside the process. Pass <code>-target=all</code> and every component starts in one process;
+        pass <code>-target=ingester</code> and only the ingester runs. Components in separate
+        processes find each other over the network exactly as they would in-process — same code
+        paths, same hash ring.
+      </p>
+      <div class="callout insight">
+        <div class="callout-title">Key idea</div>
+        Deployment mode changes <strong>operations</strong> (scaling, isolation, failure blast
+        radius) — never <strong>behavior</strong>. A log line takes the same logical journey from
+        Chapter&nbsp;2 in all three modes. If you omit <code>-target</code> entirely, the default is
+        <code>all</code>: you are running a monolith.
+      </div>
+      <a class="badge-source" href="https://grafana.com/docs/loki/latest/get-started/deployment-modes/" rel="noopener">Source: grafana.com/docs/loki — Deployment modes</a>
+    </section>
+
+    <!-- ============================================================
+         SECTION A: The Three Modes (progressive reveal)
+         ============================================================ -->
+    <section class="section reveal" id="modes-section">
+      <h2>The Three Modes</h2>
+      <p>
+        Reveal the modes left to right — each one slices the same binary into more processes than
+        the last. Tap any hexagon for what that component does.
+      </p>
+
+      <div class="viz-controls">
+        <button class="btn btn-primary" id="mode-reveal-btn" aria-label="Reveal the next deployment mode">Reveal mode 2: Simple Scalable &rarr;</button>
+        <span class="text-muted" style="font-size:0.8rem" id="mode-reveal-status">1 of 3 modes revealed</span>
+      </div>
+
+      <div class="mode-grid">
+
+        <!-- ── Column 1: Monolith ───────────────────────────────── -->
+        <div class="mode-col" id="mode-col-1">
+          <span class="mode-num">1</span>
+          <h3>Monolith</h3>
+          <p class="mode-tag">single binary &middot; everything in one process</p>
+<pre><code class="language-bash">loki -target=all
+# or equivalently:
+loki -target=read,write,backend</code></pre>
+          <div class="mode-svg-wrap">
+            <svg id="viz-monolith"></svg>
+          </div>
+          <ul class="mode-facts">
+            <li><strong>Components:</strong> ALL, in one process</li>
+            <li><strong>Deployment:</strong> single pod or single binary</li>
+            <li><strong>Scale:</strong> vertical only — a bigger machine</li>
+            <li><strong>Good for:</strong> dev, testing, proof of concept, very small teams</li>
+            <li><strong>Not for:</strong> production at scale — no individual component scaling</li>
+          </ul>
+          <div class="callout">
+            <div class="callout-title">Config</div>
+            One simple YAML file. <code>auth_enabled: false</code> is common here — single-tenant,
+            no auth gateway, just point an agent at port <code>3100</code> and go.
+          </div>
+        </div>
+
+        <!-- ── Column 2: Simple Scalable ────────────────────────── -->
+        <div class="mode-col locked" id="mode-col-2" aria-hidden="true">
+          <span class="mode-num">2</span>
+          <h3>Simple Scalable</h3>
+          <p class="mode-tag">read / write / backend split (SSD)</p>
+<pre><code class="language-bash">loki -target=write    # Distributor + Ingester
+loki -target=read     # Query Frontend + Querier
+loki -target=backend  # Compactor + Index Gateway
+                      # + Query Scheduler + Ruler</code></pre>
+          <div class="mode-svg-wrap">
+            <svg id="viz-ssd"></svg>
+          </div>
+          <ul class="mode-facts">
+            <li><strong>Gateway:</strong> nginx routes <code>/loki/api/v1/push</code> &rarr; write targets, <code>/loki/api/v1/query*</code> &rarr; read targets</li>
+            <li><strong>Deployment:</strong> 3 target groups, each scaled independently</li>
+            <li><strong>Helm:</strong> <code>loki-stack</code> with <code>singleBinary: false</code>, or the standard <code>loki</code> chart with the scalable preset</li>
+          </ul>
+          <div class="callout insight">
+            <div class="callout-title">Scale insight</div>
+            Write path and read path scale independently. Heavy log ingestion? Scale up write.
+            Heavy query load? Scale up read. Backend components are typically lightweight.
+          </div>
+          <div class="callout warn">
+            <div class="callout-title">Deprecation — important</div>
+            The Simple Scalable Deployment (SSD) mode is being <strong>deprecated as of Loki 3.6</strong>
+            (before Loki 4.0). New deployments should use the microservices mode for production or
+            monolith for development. If you're currently on SSD, plan to migrate to microservices.
+            <br><a class="badge-source" href="https://grafana.com/docs/enterprise-logs/latest/release-notes/v3-6/" rel="noopener">Source: Grafana Enterprise Logs v3.6 release notes</a>
+          </div>
+        </div>
+
+        <!-- ── Column 3: Microservices ──────────────────────────── -->
+        <div class="mode-col locked" id="mode-col-3" aria-hidden="true">
+          <span class="mode-num">3</span>
+          <h3>Microservices</h3>
+          <p class="mode-tag">one deployment per component</p>
+<pre><code class="language-bash">loki -target=distributor
+loki -target=ingester
+loki -target=querier
+loki -target=query-frontend
+loki -target=query-scheduler
+loki -target=compactor
+loki -target=index-gateway
+loki -target=ruler
+# (+ bloom components if experimental
+#    features are enabled)</code></pre>
+          <div class="mode-svg-wrap">
+            <svg id="viz-micro"></svg>
+          </div>
+          <ul class="mode-facts">
+            <li><strong>Deployment:</strong> each component is its own independent deployment</li>
+            <li><strong>Helm:</strong> <code>loki-distributed</code> chart (or the <code>loki</code> chart with <code>deploymentMode: Distributed</code>)</li>
+          </ul>
+          <div class="callout era3">
+            <div class="callout-title">Scale insight</div>
+            Fine-grained control. Scale ingesters separately from queriers. Tune memory limits per
+            component exactly. Ideal for multi-TB/day scale.
+          </div>
+          <div class="callout warn">
+            <div class="callout-title">Complexity warning</div>
+            More Kubernetes objects, more service discovery, more operational overhead. Only move
+            here when Simple Scalable isn't enough.
+          </div>
+        </div>
+      </div>
+
+      <div class="path-legend" aria-label="Color legend">
+        <span class="chip orange">orange = write path</span>
+        <span class="chip blue">blue = read / query path</span>
+        <span class="chip green">green = backend / maintenance</span>
+      </div>
+      <p class="viz-caption">
+        All three diagrams contain the <em>same eight components</em> — only the process boundaries
+        move.
+      </p>
+      <a class="badge-source" href="https://grafana.com/docs/loki/latest/get-started/deployment-modes/" rel="noopener">Source: grafana.com/docs/loki — Deployment modes</a>
+    </section>
+
+    <!-- ============================================================
+         SECTION B: K8s resource types per component
+         ============================================================ -->
+    <section class="section reveal">
+      <h2>Component &rarr; Kubernetes Resource Type</h2>
+      <p>
+        In microservices mode, each component maps to a Kubernetes workload type. The rule of
+        thumb: stateless components become <span class="era-3x">Deployments</span> (free
+        auto-scaling, pods are interchangeable); components that hold state or need a stable
+        identity in a hash ring become <span class="data-active">StatefulSets</span>.
+      </p>
+      <div class="table-wrap">
+        <table class="data-table" id="k8s-table">
+          <thead>
+            <tr>
+              <th scope="col">Component</th>
+              <th scope="col">Resource type</th>
+              <th scope="col">Why</th>
+            </tr>
+          </thead>
+          <tbody id="k8s-tbody"><!-- rows injected by SECTION_K8S --></tbody>
+        </table>
+      </div>
+      <div class="callout era3">
+        <div class="callout-title">Why ingesters can never be a plain Deployment</div>
+        An ingester holds up to <code>max_chunk_age</code> (default 2h) of un-flushed log data in
+        memory (Chapter 3). Kill a Deployment pod and that identity is gone; a StatefulSet pod
+        (<code>loki-ingester-2</code>) comes back with the same name, rejoins the ring in the same
+        position, and can replay its WAL.
+      </div>
+      <a class="badge-source" href="https://grafana.com/docs/loki/latest/get-started/deployment-modes/" rel="noopener">Source: Loki deployment modes &amp; grafana/loki Helm charts</a>
+    </section>
+
+    <!-- ============================================================
+         SECTION C: Choosing your mode — decision flowchart
+         ============================================================ -->
+    <section class="section reveal" id="flow-section">
+      <h2>Choosing Your Mode</h2>
+      <p>
+        Tap a branch on the left to trace the decision. The 50&nbsp;GB/day line is a rule of thumb,
+        not a hard limit — what really decides is whether you need to scale components
+        <em>individually</em>.
+      </p>
+      <div class="viz" id="flow-wrap">
+        <svg id="viz-flow"></svg>
+        <div class="explain-panel" id="flow-explain" aria-live="polite">
+          <span class="text-secondary">Tap one of the three branches above to see the recommendation and why.</span>
+        </div>
+        <p class="viz-caption">Decision flowchart — one question, three exits.</p>
+      </div>
+    </section>
+
+    <!-- ============================================================
+         SECTION D: Which mode am I in?
+         ============================================================ -->
+    <section class="section reveal">
+      <h2>Which Mode Am I In?</h2>
+      <p>
+        Inherited a Loki cluster? Two places reveal the mode: the <code>-target</code> flag on the
+        running processes, and the Helm values that created them. Pick a mode to see its
+        fingerprint.
+      </p>
+      <div class="viz-controls mode-switch" role="group" aria-label="Select a deployment mode to inspect">
+        <button class="btn" data-mode-btn="mono" aria-pressed="true">Monolith</button>
+        <button class="btn" data-mode-btn="ssd" aria-pressed="false">Simple Scalable</button>
+        <button class="btn" data-mode-btn="micro" aria-pressed="false">Microservices</button>
+      </div>
+
+      <!-- ── Monolith pane ── -->
+      <div class="mode-pane" data-mode-pane="mono">
+        <div class="grid-2">
+          <div class="card">
+            <h4 class="mt-0">Helm values fingerprint</h4>
+<pre><code class="language-yaml"># grafana/loki chart — values.yaml
+deploymentMode: SingleBinary
+
+singleBinary:
+  replicas: 1
+
+# scalable groups are zeroed out:
+read:    { replicas: 0 }
+write:   { replicas: 0 }
+backend: { replicas: 0 }</code></pre>
+          </div>
+          <div class="card">
+            <h4 class="mt-0">Running-process fingerprint</h4>
+<pre><code class="language-bash"># Inspect the container args:
+kubectl get pod loki-0 \
+  -o jsonpath='{.spec.containers[0].args}'
+# ["-config.file=...","-target=all"]
+
+kubectl get pods
+# NAME      READY   STATUS
+# loki-0    1/1     Running
+# one pod runs everything</code></pre>
+          </div>
+        </div>
+      </div>
+
+      <!-- ── SSD pane ── -->
+      <div class="mode-pane hidden" data-mode-pane="ssd">
+        <div class="grid-2">
+          <div class="card">
+            <h4 class="mt-0">Helm values fingerprint</h4>
+<pre><code class="language-yaml"># grafana/loki chart — values.yaml
+deploymentMode: SimpleScalable
+
+write:   { replicas: 3 }
+read:    { replicas: 3 }
+backend: { replicas: 3 }
+
+# older loki-stack chart equivalent:
+# singleBinary: false</code></pre>
+          </div>
+          <div class="card">
+            <h4 class="mt-0">Running-process fingerprint</h4>
+<pre><code class="language-bash">kubectl get pods
+# loki-write-0..2      -target=write
+# loki-read-...        -target=read
+# loki-backend-0..2    -target=backend
+# loki-gateway-...     nginx router
+
+# pod names = target group names</code></pre>
+          </div>
+        </div>
+      </div>
+
+      <!-- ── Microservices pane ── -->
+      <div class="mode-pane hidden" data-mode-pane="micro">
+        <div class="grid-2">
+          <div class="card">
+            <h4 class="mt-0">Helm values fingerprint</h4>
+<pre><code class="language-yaml"># loki-distributed chart (or loki chart
+# with deploymentMode: Distributed)
+deploymentMode: Distributed
+
+distributor:    { replicas: 2 }
+ingester:       { replicas: 3 }
+querier:        { replicas: 4 }
+queryFrontend:  { replicas: 2 }
+queryScheduler: { replicas: 2 }
+compactor:      { replicas: 1 }
+indexGateway:   { replicas: 2 }
+ruler:          { replicas: 1 }</code></pre>
+          </div>
+          <div class="card">
+            <h4 class="mt-0">Running-process fingerprint</h4>
+<pre><code class="language-bash">kubectl get pods
+# loki-distributor-...     -target=distributor
+# loki-ingester-0..2       -target=ingester
+# loki-querier-...         -target=querier
+# loki-query-frontend-...  -target=query-frontend
+# loki-compactor-0         -target=compactor
+# ...one pod family per component</code></pre>
+          </div>
+        </div>
+      </div>
+
+      <div class="callout">
+        <div class="callout-title">Bare metal / VM?</div>
+        Check the systemd unit or process command line for <code>-target=</code>. No
+        <code>-target</code> flag at all means the default <code>-target=all</code> — a monolith.
+      </div>
+      <a class="badge-source" href="https://grafana.com/docs/loki/latest/get-started/deployment-modes/" rel="noopener">Source: grafana.com/docs/loki — Deployment modes</a>
+    </section>
+
+    <!-- ============================================================
+         SECTION: closing — the journey ends
+         ============================================================ -->
+    <section class="section reveal">
+      <h2>The Journey, Complete</h2>
+      <p>
+        You started this site not knowing what Loki was. You now know how a log line travels from
+        an agent through the distributor's ring lookup into an ingester's in-memory chunks
+        (Ch&nbsp;2–3), how the BoltDB shipper indexed it and why that hit a wall (Ch&nbsp;4–5), how
+        TSDB's posting lists fixed it (Ch&nbsp;6–7), what structured metadata, OTLP and bloom
+        filters added (Ch&nbsp;8), how LogQL pulls it all back out (Ch&nbsp;9) — and now, how to
+        actually shape those components into a running system. Re-open Chapter&nbsp;4 sometime and
+        re-watch the BoltDB animation with fresh eyes. It reads differently now.
+      </p>
+    </section>
+
+    <div class="page-nav" data-page-nav></div>
+  </main>
+  <div id="site-footer"></div>
+
+  <script src="./nav.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/d3@7/dist/d3.min.js"></script>
+  <script src="https://unpkg.com/@popperjs/core@2/dist/umd/popper.min.js"></script>
+  <script src="https://unpkg.com/tippy.js@6/dist/tippy-bundle.umd.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/prism.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-yaml.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-bash.min.js"></script>
+  <script>
+// ============================================================
+// CHAPTER 10 — Deployment Modes
+// Sources:
+//   https://grafana.com/docs/loki/latest/get-started/deployment-modes/
+//   https://grafana.com/docs/enterprise-logs/latest/release-notes/v3-6/  (SSD deprecation)
+// ============================================================
+
+// --- Section 0: chapter-shared utilities ---
+var CH10 = (function () {
+  'use strict';
+
+  // Initialize tippy only on elements not yet initialized (diagrams are
+  // built lazily, so this is called again after each progressive reveal).
+  function refreshTips() {
+    if (!window.tippy) return;
+    var els = Array.prototype.slice.call(
+      document.querySelectorAll('[data-tippy-content]:not([data-tip-init])'));
+    if (!els.length) return;
+    els.forEach(function (el) { el.setAttribute('data-tip-init', '1'); });
+    window.tippy(els, { theme: 'loki', maxWidth: 320, touch: ['hold', 250] });
+  }
+
+  // Component dictionary — shared by all diagrams + the K8s table.
+  // Roles per https://grafana.com/docs/loki/latest/get-started/components/
+  var COMP = {
+    distributor:    { abbr: 'DIST', name: 'Distributor',     path: 'write',   tip: 'Distributor — validates and rate-limits incoming streams, then fans them out to ingesters via the hash ring' },
+    ingester:       { abbr: 'ING',  name: 'Ingester',        path: 'write',   tip: 'Ingester — buffers log streams as in-memory chunks, then flushes them to object storage' },
+    querier:        { abbr: 'QRY',  name: 'Querier',         path: 'read',    tip: 'Querier — executes LogQL against ingesters (recent data) and object storage (older data)' },
+    queryFrontend:  { abbr: 'QF',   name: 'Query Frontend',  path: 'read',    tip: 'Query Frontend — splits, shards, queues and caches queries before queriers run them' },
+    queryScheduler: { abbr: 'QS',   name: 'Query Scheduler', path: 'read',    tip: 'Query Scheduler — fair-queues sharded query jobs so queriers stay evenly loaded' },
+    compactor:      { abbr: 'COMP', name: 'Compactor',       path: 'backend', tip: 'Compactor — compacts index files and applies retention/deletion' },
+    indexGateway:   { abbr: 'IGW',  name: 'Index Gateway',   path: 'backend', tip: 'Index Gateway — serves index lookups so queriers never download index files themselves' },
+    ruler:          { abbr: 'RUL',  name: 'Ruler',           path: 'backend', tip: 'Ruler — continuously evaluates alerting and recording rules over log data' }
+  };
+
+  function pathColor(p) {
+    var C = window.LokiShared.COLORS;
+    if (p === 'write') return C.orange; // orange = active data / write path
+    if (p === 'read') return C.blue;    // blue   = query path
+    return C.green;                     // green  = backend / maintenance
+  }
+
+  return { refreshTips: refreshTips, COMP: COMP, pathColor: pathColor };
+})();
+
+// --- Section A: The Three Modes (progressive-reveal hexagon diagrams) ---
+// Source: https://grafana.com/docs/loki/latest/get-started/deployment-modes/
+var SECTION_MODES = (function () {
+  'use strict';
+  var LS = window.LokiShared, C = LS.COLORS, COMP = CH10.COMP;
+  var reduced = LS.reducedMotion();
+
+  // -- small helpers ------------------------------------------------
+
+  function hexTile(parent, id, cx, cy, r) {
+    var c = COMP[id];
+    var g = parent.append('g').attr('data-tippy-content', c.tip);
+    g.append('path')
+      .attr('d', LS.hexPath(cx, cy, r))
+      .attr('class', 'hex-tile')
+      .attr('stroke', CH10.pathColor(c.path));
+    g.append('text')
+      .attr('x', cx).attr('y', cy + 3.5)
+      .attr('class', 'hex-label-svg')
+      .style('font-size', Math.max(8, r * 0.34) + 'px')
+      .text(c.abbr);
+    return g;
+  }
+
+  function arrowMarker(svg, id, color) {
+    svg.append('defs').append('marker')
+      .attr('id', id).attr('viewBox', '0 0 8 8')
+      .attr('refX', 7).attr('refY', 4)
+      .attr('markerWidth', 6).attr('markerHeight', 6)
+      .attr('orient', 'auto')
+      .append('path').attr('d', 'M0,0 L8,4 L0,8 Z').attr('fill', color);
+  }
+
+  function scaleHint(svg, cx, y, color, label, tip) {
+    var g = svg.append('g');
+    if (tip) g.attr('data-tippy-content', tip);
+    g.append('line')
+      .attr('x1', cx - 34).attr('y1', y - 3).attr('x2', cx - 6).attr('y2', y - 3)
+      .attr('stroke', color).attr('stroke-width', 1.4)
+      .attr('marker-end', 'url(#ch10-arrow)');
+    g.append('text')
+      .attr('x', cx).attr('y', y)
+      .attr('text-anchor', 'start')
+      .attr('class', 'hex-sublabel-svg')
+      .style('fill', color).style('font-size', '9.5px')
+      .text(label);
+  }
+
+  // Glowing dot + comet-tail circles traveling along an SVG path.
+  // Max 3 dot systems per diagram — far below the mobile particle budget (80).
+  function makeDots(svg, specs) {
+    var dots = specs.map(function (s) {
+      function circ(r, op) {
+        return svg.append('circle').attr('r', r)
+          .style('fill', s.color).style('opacity', 0).style('pointer-events', 'none');
+      }
+      var head = circ(3.5, 0.95);
+      head.style('filter', 'drop-shadow(0 0 5px ' + s.color + ')');
+      return {
+        path: s.path, len: s.path.getTotalLength(),
+        t: s.t0 || 0, dur: s.dur, loopWrap: !!s.closed,
+        head: head, tail1: circ(4.5, 0.3), tail2: circ(6, 0.15)
+      };
+    });
+    function place(d, el, t, baseOp) {
+      if (!d.loopWrap && (t < 0.03 || t > 0.97)) { el.style('opacity', 0); return; }
+      var tt = d.loopWrap ? ((t % 1) + 1) % 1 : Math.max(0, Math.min(1, t));
+      var p = d.path.getPointAtLength(tt * d.len);
+      el.attr('cx', p.x).attr('cy', p.y).style('opacity', baseOp);
+    }
+    return LS.rafLoop(function (dt) {
+      dots.forEach(function (d) {
+        d.t = (d.t + dt / d.dur) % 1;
+        place(d, d.head, d.t, 0.95);
+        place(d, d.tail1, d.t - 0.035, 0.3);
+        place(d, d.tail2, d.t - 0.07, 0.15);
+      });
+    });
+  }
+
+  // Start/stop an animation loop only while its column is on screen.
+  function gateLoop(colEl, loop) {
+    if (reduced) return; // reduced motion: never start the loop
+    LS.onVisible(colEl, {
+      enter: function () { loop.start(); },
+      exit: function () { loop.stop(); }
+    });
+  }
+
+  // -- Mode 1: Monolith --------------------------------------------
+  // One large hexagon (the single process) containing all 8 components.
+  function buildMonolith() {
+    var svg = d3.select('#viz-monolith')
+      .attr('viewBox', '0 0 320 320')
+      .attr('role', 'img')
+      .attr('aria-label', 'Monolith mode: one large hexagon representing a single Loki process, containing all eight component hexagons — distributor, ingester, query frontend, query scheduler, querier, compactor, index gateway and ruler.');
+
+    svg.append('path')
+      .attr('d', LS.hexPath(160, 162, 132))
+      .attr('fill', 'rgba(249,115,22,0.05)')
+      .attr('stroke', C.orange).attr('stroke-width', 2)
+      .attr('data-tippy-content', 'One process. The big hexagon IS the deployment unit — kill it and all of Loki is gone; scale it and all of Loki scales together.');
+
+    var spots = [
+      ['distributor', 95, 99], ['ingester', 160, 99], ['queryFrontend', 225, 99],
+      ['queryScheduler', 105, 162], ['querier', 215, 162],
+      ['compactor', 95, 225], ['indexGateway', 160, 225], ['ruler', 225, 225]
+    ];
+    var tiles = spots.map(function (s) {
+      var t = hexTile(svg, s[0], s[1], s[2], 27);
+      t.attr('opacity', reduced ? 1 : 0);
+      return t;
+    });
+
+    svg.append('text')
+      .attr('x', 160).attr('y', 308)
+      .attr('class', 'hex-sublabel-svg').style('font-size', '10.5px')
+      .text('one process · loki -target=all');
+
+    // Pop-in animation, gated by viewport visibility (once).
+    if (!reduced) {
+      LS.onVisible('#mode-col-1', {
+        enter: function () {
+          tiles.forEach(function (t, i) {
+            t.transition().delay(i * 70).duration(380).attr('opacity', 1);
+          });
+        },
+        once: true
+      });
+    }
+  }
+
+  // -- Mode 2: Simple Scalable (read/write/backend) ------------------
+  function buildSSD() {
+    var svg = d3.select('#viz-ssd')
+      .attr('viewBox', '0 0 340 392')
+      .attr('role', 'img')
+      .attr('aria-label', 'Simple Scalable mode: an nginx gateway routes push requests to a write group containing distributor and ingester, and query requests to a read group containing query frontend and querier. A backend group below holds compactor, index gateway, query scheduler and ruler. Each group has its own scale-out arrow.');
+
+    arrowMarker(svg, 'ch10-arrow', C.textSecondary);
+
+    // gateway
+    svg.append('rect')
+      .attr('x', 115).attr('y', 12).attr('width', 110).attr('height', 44)
+      .attr('rx', 8).attr('fill', C.surfaceRaised).attr('stroke', C.border)
+      .attr('data-tippy-content', 'A plain nginx reverse proxy. It only looks at the URL path: pushes go left, queries go right.');
+    svg.append('text').attr('x', 170).attr('y', 31).attr('class', 'hex-label-svg').text('GATEWAY');
+    svg.append('text').attr('x', 170).attr('y', 45).attr('class', 'hex-sublabel-svg').text('nginx');
+
+    // routing connectors (also used as dot rails)
+    var pushPath = svg.append('path')
+      .attr('d', 'M140,56 C140,82 87,74 87,100')
+      .attr('fill', 'none').attr('stroke', C.orange)
+      .attr('stroke-opacity', 0.5).attr('stroke-width', 1.5);
+    var queryPath = svg.append('path')
+      .attr('d', 'M200,56 C200,82 253,74 253,100')
+      .attr('fill', 'none').attr('stroke', C.blue)
+      .attr('stroke-opacity', 0.5).attr('stroke-width', 1.5);
+
+    svg.append('text').attr('x', 10).attr('y', 78).attr('class', 'svg-text')
+      .style('font-size', '8.5px').style('fill', C.orange)
+      .text('/loki/api/v1/push →');
+    svg.append('text').attr('x', 330).attr('y', 78).attr('text-anchor', 'end')
+      .attr('class', 'svg-text').style('font-size', '8.5px').style('fill', C.blue)
+      .text('→ /loki/api/v1/query*');
+
+    // group boxes
+    function groupBox(x, y, w, h, color, title, target, tip) {
+      svg.append('rect')
+        .attr('x', x).attr('y', y).attr('width', w).attr('height', h).attr('rx', 10)
+        .attr('fill', color + '12').attr('stroke', color).attr('stroke-opacity', 0.7)
+        .attr('data-tippy-content', tip);
+      svg.append('text').attr('x', x + 12).attr('y', y + 20)
+        .attr('class', 'hex-label-svg').attr('text-anchor', 'start')
+        .style('fill', color).text(title);
+      svg.append('text').attr('x', x + 12).attr('y', y + 34)
+        .attr('class', 'hex-sublabel-svg').attr('text-anchor', 'start').text(target);
+    }
+
+    groupBox(12, 100, 150, 110, C.orange, 'WRITE', '-target=write',
+      'Write group: every replica runs a distributor AND an ingester in one process. StatefulSet — ingesters hold un-flushed chunks in memory.');
+    hexTile(svg, 'distributor', 55, 170, 22);
+    hexTile(svg, 'ingester', 117, 170, 22);
+
+    groupBox(178, 100, 150, 110, C.blue, 'READ', '-target=read',
+      'Read group: query frontend + querier per replica. Stateless — runs as a Deployment, scales freely with query load.');
+    hexTile(svg, 'queryFrontend', 221, 170, 22);
+    hexTile(svg, 'querier', 283, 170, 22);
+
+    groupBox(12, 246, 316, 112, C.green, 'BACKEND', '-target=backend',
+      'Backend group: compactor, index gateway, query scheduler and ruler. Typically lightweight — a couple of replicas suffice.');
+    hexTile(svg, 'compactor', 62, 316, 22);
+    hexTile(svg, 'indexGateway', 132, 316, 22);
+    hexTile(svg, 'queryScheduler', 202, 316, 22);
+    hexTile(svg, 'ruler', 272, 316, 22);
+
+    // independent scale-out arrows per group
+    scaleHint(svg, 87, 228, C.orange, '×N replicas',
+      'Heavy ingestion? Scale ONLY the write group.');
+    scaleHint(svg, 253, 232, C.blue, '×N replicas',
+      'Heavy query load? Scale ONLY the read group.');
+    scaleHint(svg, 170, 378, C.green, '×1–2 · lightweight',
+      'Backend components are typically lightweight — they rarely need scaling.');
+
+    // read group consults the index gateway in the backend group
+    svg.append('line')
+      .attr('x1', 305).attr('y1', 210).attr('x2', 305).attr('y2', 246)
+      .attr('stroke', C.textMuted).attr('stroke-dasharray', '3,4')
+      .attr('data-tippy-content', 'Queriers ask the backend’s Index Gateway which chunks to fetch — they never download index files themselves.');
+
+    // animated push/query dots — gated by viewport
+    if (!reduced) {
+      var loop = makeDots(svg, [
+        { path: pushPath.node(), color: C.orange, dur: 2400, t0: 0 },
+        { path: queryPath.node(), color: C.blue, dur: 2400, t0: 0.5 }
+      ]);
+      gateLoop(document.getElementById('mode-col-2'), loop);
+    }
+  }
+
+  // -- Mode 3: Full Microservices ------------------------------------
+  function buildMicro() {
+    var svg = d3.select('#viz-micro')
+      .attr('viewBox', '0 0 340 372')
+      .attr('role', 'img')
+      .attr('aria-label', 'Microservices mode: eight separate hexagons, one per component, each with its own scale-out arrow, connected in a dashed ring representing memberlist service discovery.');
+
+    arrowMarker(svg, 'ch10-arrow-m', C.textSecondary);
+
+    // positions: outer ring of 8 components, hash-ring label in the middle
+    var spots = [
+      ['distributor', 66, 64], ['ingester', 170, 64], ['queryFrontend', 274, 64],
+      ['indexGateway', 274, 182],
+      ['ruler', 248, 300], ['querier', 170, 300], ['compactor', 92, 300],
+      ['queryScheduler', 66, 182]
+    ];
+
+    // service-discovery ring (drawn first, hexes sit on top)
+    var ringD = 'M' + spots.map(function (s) { return s[1] + ',' + s[2]; }).join('L') + 'Z';
+    var ring = svg.append('path')
+      .attr('d', ringD)
+      .attr('fill', 'none').attr('stroke', C.textMuted)
+      .attr('stroke-dasharray', '4,5').attr('stroke-width', 1.2);
+
+    spots.forEach(function (s) {
+      hexTile(svg, s[0], s[1], s[2], 27);
+      // -target= name under each hexagon
+      var target = COMP[s[0]].name.toLowerCase().replace(/ /g, '-');
+      svg.append('text')
+        .attr('x', s[1]).attr('y', s[2] + 41)
+        .attr('class', 'hex-sublabel-svg').style('font-size', '8px')
+        .text(target);
+      // individual scale-out arrow per component
+      var g = svg.append('g').attr('data-tippy-content',
+        COMP[s[0]].name + ' scales independently of every other component.');
+      g.append('line')
+        .attr('x1', s[1] + 16).attr('y1', s[2] - 32).attr('x2', s[1] + 30).attr('y2', s[2] - 38)
+        .attr('stroke', C.textSecondary).attr('stroke-width', 1.2)
+        .attr('marker-end', 'url(#ch10-arrow-m)');
+      g.append('text')
+        .attr('x', s[1] + 33).attr('y', s[2] - 36)
+        .attr('text-anchor', 'start').attr('class', 'hex-sublabel-svg')
+        .style('font-size', '8px')
+        .text(s[0] === 'compactor' ? '×1' : '×N');
+    });
+
+    // center label: how they find each other
+    var mid = svg.append('g').attr('data-tippy-content',
+      'Components discover each other and divide work via a hash ring shared over memberlist gossip — the same ring you saw in Chapters 2 and 3.');
+    mid.append('text').attr('x', 170).attr('y', 178)
+      .attr('class', 'hex-label-svg').style('font-size', '10px').text('HASH RING');
+    mid.append('text').attr('x', 170).attr('y', 192)
+      .attr('class', 'hex-sublabel-svg').text('memberlist gossip');
+
+    // animated discovery pulse around the ring — gated by viewport
+    if (!reduced) {
+      var loop = makeDots(svg, [
+        { path: ring.node(), color: C.green, dur: 9000, t0: 0, closed: true },
+        { path: ring.node(), color: C.green, dur: 9000, t0: 0.5, closed: true }
+      ]);
+      gateLoop(document.getElementById('mode-col-3'), loop);
+    }
+  }
+
+  // -- progressive reveal wiring -------------------------------------
+  var btn = document.getElementById('mode-reveal-btn');
+  var status = document.getElementById('mode-reveal-status');
+  var cols = [
+    document.getElementById('mode-col-1'),
+    document.getElementById('mode-col-2'),
+    document.getElementById('mode-col-3')
+  ];
+  var builders = [buildMonolith, buildSSD, buildMicro];
+  var built = [false, false, false];
+  var revealed = 1;
+
+  function build(i) {
+    if (built[i]) return;
+    built[i] = true;
+    builders[i]();
+    CH10.refreshTips();
+  }
+
+  build(0); // monolith is visible from the start
+
+  if (btn) {
+    btn.addEventListener('click', function () {
+      if (revealed >= 3) return;
+      var col = cols[revealed];
+      col.classList.remove('locked');
+      col.removeAttribute('aria-hidden');
+      build(revealed);
+      revealed += 1;
+      status.textContent = revealed + ' of 3 modes revealed';
+      if (revealed === 2) {
+        btn.textContent = 'Reveal mode 3: Microservices →';
+      } else {
+        btn.textContent = 'All three modes revealed';
+        btn.disabled = true;
+      }
+    });
+  }
+
+  return {};
+})();
+
+// --- Section B: Component → K8s resource type table ---
+// Source: grafana/loki Helm charts (loki, loki-distributed) +
+//         https://grafana.com/docs/loki/latest/get-started/deployment-modes/
+var SECTION_K8S = (function () {
+  'use strict';
+  var LS = window.LokiShared, C = LS.COLORS, COMP = CH10.COMP;
+
+  // Deployment = green badge (stateless), StatefulSet = orange badge (stateful)
+  var ROWS = [
+    { id: 'distributor',    kind: 'Deployment',  note: '',               why: 'Stateless → auto-scale freely' },
+    { id: 'ingester',       kind: 'StatefulSet', note: '',               why: 'Stateful (in-memory chunks) → stable pod identity needed' },
+    { id: 'querier',        kind: 'Deployment',  note: '',               why: 'Stateless → auto-scale freely' },
+    { id: 'queryFrontend',  kind: 'Deployment',  note: '',               why: 'Stateless → auto-scale freely' },
+    { id: 'queryScheduler', kind: 'Deployment',  note: '',               why: 'Stateless → auto-scale freely' },
+    { id: 'compactor',      kind: 'StatefulSet', note: 'single replica', why: 'Needs persistent storage for work in progress' },
+    { id: 'indexGateway',   kind: 'StatefulSet', note: 'in ring mode',   why: 'Shard consistency needs stable identity' },
+    { id: 'ruler',          kind: 'StatefulSet', note: '',               why: 'Needs stable identity for ring-based rule distribution' }
+  ];
+
+  function hexIcon(abbr, color, tip) {
+    return '<svg width="44" height="44" viewBox="0 0 44 44" aria-hidden="true"' +
+      ' data-tippy-content="' + tip + '">' +
+      '<path d="' + LS.hexPath(22, 22, 19) + '" fill="' + C.surfaceRaised + '"' +
+      ' stroke="' + color + '" stroke-width="1.5"></path>' +
+      '<text x="22" y="25.5" text-anchor="middle" style="font-family:' +
+      "'Space Grotesk',sans-serif" + ';font-size:9px;font-weight:600;fill:' +
+      C.textPrimary + '">' + abbr + '</text></svg>';
+  }
+
+  var tbody = document.getElementById('k8s-tbody');
+  if (tbody) {
+    tbody.innerHTML = ROWS.map(function (r) {
+      var c = COMP[r.id];
+      var isDeploy = r.kind === 'Deployment';
+      var badgeColor = isDeploy ? C.green : C.orange; // site-wide badge color rule
+      var badge = '<span class="chip ' + (isDeploy ? 'green' : 'orange') + '">' + r.kind + '</span>' +
+        (r.note ? '<span class="k8s-note">(' + r.note + ')</span>' : '');
+      return '<tr>' +
+        '<td><span class="k8s-comp-cell">' + hexIcon(c.abbr, badgeColor, c.tip) +
+        '<span>' + c.name + '</span></span></td>' +
+        '<td>' + badge + '</td>' +
+        '<td class="text-secondary">' + r.why + '</td>' +
+        '</tr>';
+    }).join('');
+    CH10.refreshTips();
+  }
+
+  return {};
+})();
+
+// --- Section C: Choosing your mode — D3 decision flowchart ---
+// Source: https://grafana.com/docs/loki/latest/get-started/deployment-modes/
+// SSD deprecation: https://grafana.com/docs/enterprise-logs/latest/release-notes/v3-6/
+var SECTION_FLOW = (function () {
+  'use strict';
+  var LS = window.LokiShared, C = LS.COLORS;
+  var reduced = LS.reducedMotion();
+  var builtFlag = false;
+
+  // Vertical decision ladder — readable on a 320px-wide phone screen.
+  var BRANCHES = [
+    {
+      id: 'dev', y: 140, color: C.green, mark: '✓',
+      cond: ['Dev / testing /', 'personal project'],
+      result: 'MONOLITH', sub: 'loki -target=all',
+      aria: 'If dev, testing or personal project: Monolith',
+      explain: '<strong class="era-3x">Monolith.</strong> Run <code>loki -target=all</code> as one process or one pod. ' +
+        'Vertical scaling only — but for a laptop, CI pipeline or proof of concept that is a feature: ' +
+        'one binary, one simple YAML file (often <code>auth_enabled: false</code>), no gateway, nothing to coordinate.'
+    },
+    {
+      id: 'small', y: 260, color: C.warn, mark: '!',
+      cond: ['Small production', '< 50 GB/day ingest'],
+      result: 'SIMPLE SCALABLE', sub: 'plan move to microservices',
+      aria: 'If small production under 50 gigabytes per day: Simple Scalable, but plan migration to microservices because SSD is being deprecated',
+      explain: '<strong style="color:#fbbf24">Simple Scalable.</strong> Three target groups (write / read / backend) behind an nginx gateway; ' +
+        'each group scales independently. <strong>Caveat:</strong> SSD is being deprecated as of Loki 3.6 (before 4.0) — ' +
+        'for a brand-new cluster prefer microservices and skip the future migration; if you already run SSD, plan the move.'
+    },
+    {
+      id: 'large', y: 380, color: C.blue, mark: '✓',
+      cond: ['Large production', '> 50 GB/day, or need', 'fine-grained scaling'],
+      result: 'MICROSERVICES', sub: 'one -target per component',
+      aria: 'If large production over 50 gigabytes per day or fine-grained scaling needed: Microservices',
+      explain: '<strong class="path-read">Microservices.</strong> Every component is its own deployment with its own ' +
+        '<code>-target</code>, replica count and resource limits. Fine-grained scaling for multi-TB/day volumes — ' +
+        'at the cost of more Kubernetes objects and operational overhead. The <code>loki-distributed</code> Helm chart builds this.'
+    }
+  ];
+
+  function build() {
+    if (builtFlag) return;
+    builtFlag = true;
+
+    var svg = d3.select('#viz-flow')
+      .attr('viewBox', '0 0 364 470')
+      .attr('role', 'img')
+      .attr('aria-label', 'Decision flowchart. Start: what is your use case? Dev, testing or personal leads to Monolith. Small production under 50 gigabytes per day leads to Simple Scalable, with a note to plan migration because SSD is deprecated. Large production over 50 gigabytes per day, or a need for fine-grained scaling, leads to Microservices.');
+
+    var explain = document.getElementById('flow-explain');
+
+    // arrow markers
+    var defs = svg.append('defs');
+    [['fc-arrow', C.textMuted], ['fc-arrow-hot', C.orange]].forEach(function (m) {
+      defs.append('marker')
+        .attr('id', m[0]).attr('viewBox', '0 0 8 8')
+        .attr('refX', 7).attr('refY', 4)
+        .attr('markerWidth', 7).attr('markerHeight', 7).attr('orient', 'auto')
+        .append('path').attr('d', 'M0,0 L8,4 L0,8 Z').attr('fill', m[1]);
+    });
+
+    // spine: start box down through all condition boxes
+    svg.append('path')
+      .attr('d', 'M182,76 L182,92 L92,92 L92,380')
+      .attr('fill', 'none').attr('stroke', C.textMuted).attr('stroke-width', 1.5);
+
+    // start node
+    var start = svg.append('g');
+    start.append('rect')
+      .attr('x', 32).attr('y', 20).attr('width', 300).attr('height', 56).attr('rx', 10)
+      .attr('fill', C.surfaceRaised).attr('stroke', C.orange).attr('stroke-width', 1.5);
+    start.append('text').attr('x', 182).attr('y', 42)
+      .attr('text-anchor', 'middle').attr('class', 'hex-label-svg')
+      .style('fill', C.orange).style('font-size', '9px').text('START');
+    start.append('text').attr('x', 182).attr('y', 62)
+      .attr('text-anchor', 'middle')
+      .style('font-family', "'Space Grotesk',sans-serif").style('font-weight', 600)
+      .style('font-size', '13px').style('fill', C.textPrimary)
+      .text('What is your use case?');
+
+    var rows = BRANCHES.map(function (b) {
+      var row = svg.append('g');
+
+      // condition -> result arrow
+      var arrow = row.append('line')
+        .attr('x1', 172).attr('y1', b.y).attr('x2', 184).attr('y2', b.y)
+        .attr('stroke', C.textMuted).attr('stroke-width', 1.5)
+        .attr('marker-end', 'url(#fc-arrow)');
+
+      // condition box (clickable, keyboard reachable, 64px tall >= 44px tap target)
+      var cond = row.append('g')
+        .attr('role', 'button').attr('tabindex', 0)
+        .attr('aria-label', b.aria);
+      var condRect = cond.append('rect')
+        .attr('x', 12).attr('y', b.y - 32).attr('width', 160).attr('height', 64).attr('rx', 9)
+        .attr('fill', C.surfaceRaised).attr('stroke', C.border).attr('stroke-width', 1.2);
+      var n = b.cond.length;
+      b.cond.forEach(function (line, i) {
+        cond.append('text')
+          .attr('x', 92).attr('y', b.y + (i - (n - 1) / 2) * 13 + 4)
+          .attr('text-anchor', 'middle')
+          .style('font-family', "'Inter',sans-serif").style('font-size', '10.5px')
+          .style('fill', C.textPrimary).style('pointer-events', 'none')
+          .text(line);
+      });
+
+      // result box
+      var res = row.append('g');
+      var resRect = res.append('rect')
+        .attr('x', 188).attr('y', b.y - 32).attr('width', 164).attr('height', 64).attr('rx', 9)
+        .attr('fill', b.color + '14').attr('stroke', b.color).attr('stroke-width', 1.4);
+      var resText = res.append('text')
+        .attr('x', 270).attr('y', b.y)
+        .attr('text-anchor', 'middle')
+        .style('font-family', "'Space Grotesk',sans-serif").style('font-weight', 700)
+        .style('font-size', '12px').style('fill', b.color);
+      resText.append('tspan').text(b.mark + ' ' + b.result);
+      res.append('text')
+        .attr('x', 270).attr('y', b.y + 17)
+        .attr('text-anchor', 'middle').attr('class', 'hex-sublabel-svg')
+        .style('font-size', '8px').text(b.sub);
+
+      function activate() { choose(b.id); }
+      cond.on('click', activate);
+      cond.on('keydown', function (event) {
+        if (event.key === 'Enter' || event.key === ' ' || event.keyCode === 13 || event.keyCode === 32) {
+          event.preventDefault();
+          activate();
+        }
+      });
+
+      return { b: b, row: row, condRect: condRect, resRect: resRect, arrow: arrow };
+    });
+
+    var traveling = false;
+
+    function travel(branch) {
+      if (traveling) return;
+      traveling = true;
+      var d = 'M182,76 L182,92 L92,92 L92,' + branch.y + ' L172,' + branch.y + ' L192,' + branch.y;
+      var ghost = svg.append('path').attr('d', d).attr('fill', 'none').attr('stroke', 'none');
+      var node = ghost.node();
+      var len = node.getTotalLength();
+      var dot = svg.append('circle').attr('r', 5).attr('class', 'flow-dot');
+      dot.transition().duration(850).ease(d3.easeCubicInOut)
+        .attrTween('transform', function () {
+          return function (t) {
+            var p = node.getPointAtLength(t * len);
+            return 'translate(' + p.x + ',' + p.y + ')';
+          };
+        })
+        .on('end', function () { dot.remove(); ghost.remove(); traveling = false; })
+        .on('interrupt', function () { dot.remove(); ghost.remove(); traveling = false; });
+    }
+
+    function choose(id) {
+      rows.forEach(function (r) {
+        var on = r.b.id === id;
+        r.row.attr('opacity', on ? 1 : 0.35);
+        r.condRect
+          .attr('stroke', on ? C.orange : C.border)
+          .attr('stroke-width', on ? 2 : 1.2);
+        r.resRect.attr('stroke-width', on ? 2.6 : 1.4);
+        r.arrow
+          .attr('stroke', on ? C.orange : C.textMuted)
+          .attr('marker-end', on ? 'url(#fc-arrow-hot)' : 'url(#fc-arrow)');
+        if (on && explain) explain.innerHTML = r.b.explain;
+        if (on && !reduced) travel(r.b);
+      });
+    }
+  }
+
+  // Build only when the flowchart scrolls into view (mobile perf rule).
+  LS.onVisible('#flow-section', { enter: build, once: true, threshold: 0.05 });
+
+  return {};
+})();
+
+// --- Section D: "Which mode am I in?" pane switcher ---
+// Source: https://grafana.com/docs/loki/latest/get-started/deployment-modes/
+var SECTION_WHICH = (function () {
+  'use strict';
+  var btns = Array.prototype.slice.call(document.querySelectorAll('[data-mode-btn]'));
+  var panes = Array.prototype.slice.call(document.querySelectorAll('[data-mode-pane]'));
+
+  btns.forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var id = btn.getAttribute('data-mode-btn');
+      btns.forEach(function (b) {
+        b.setAttribute('aria-pressed', b === btn ? 'true' : 'false');
+      });
+      panes.forEach(function (p) {
+        p.classList.toggle('hidden', p.getAttribute('data-mode-pane') !== id);
+      });
+    });
+  });
+
+  return {};
+})();
+
+// --- Section E: tooltips for static HTML elements ---
+var SECTION_TIPS = (function () {
+  'use strict';
+  CH10.refreshTips();
+  return {};
+})();
+  </script>
+</body>
+</html>

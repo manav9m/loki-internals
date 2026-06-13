@@ -1,0 +1,1489 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Ch 8: New in Loki 3.x — Loki, Inside Out</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="./styles.css">
+  <!-- CDN libs used by THIS chapter only -->
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+  <script defer src="https://cdn.jsdelivr.net/npm/d3@7/dist/d3.min.js"></script>
+  <script defer src="https://cdnjs.cloudflare.com/ajax/libs/animejs/3.2.1/anime.min.js"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/chart.js@4/dist/chart.umd.min.js"></script>
+  <script defer src="https://unpkg.com/@popperjs/core@2/dist/umd/popper.min.js"></script>
+  <script defer src="https://unpkg.com/tippy.js@6/dist/tippy-bundle.umd.min.js"></script>
+  <script defer src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/prism.min.js"></script>
+  <script defer src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-yaml.min.js"></script>
+  <style>
+    /* ---------- chapter-specific styles only ---------- */
+
+    /* Prism blending with site theme */
+    pre[class*="language-"] {
+      background: var(--surface-raised) !important;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      margin: 0.8rem 0 0;
+      font-size: 0.78rem;
+      line-height: 1.5;
+    }
+    code[class*="language-"] { font-family: var(--font-mono); font-size: 0.78rem; }
+
+    /* --- Schema timeline (horizontal scroll cards) --- */
+    .schema-track {
+      display: flex;
+      gap: 1.1rem;
+      overflow-x: auto;
+      padding: 0.4rem 0.2rem 1rem;
+      scroll-snap-type: x proximity;
+      -webkit-overflow-scrolling: touch;
+    }
+    .schema-card {
+      flex: 0 0 330px;
+      max-width: 330px;
+      scroll-snap-align: start;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 1.1rem 1.2rem 1.2rem;
+      position: relative;
+    }
+    .schema-card.v11 { border-top: 3px solid var(--accent-purple); }
+    .schema-card.v12 { border-top: 3px solid var(--accent-green); }
+    .schema-card.v13 { border-top: 3px solid var(--accent-blue); }
+    .schema-card h3 { margin: 0.2rem 0 0.2rem; font-size: 1.25rem; }
+    .schema-card ul { padding-left: 1.1rem; margin: 0.7rem 0; color: var(--text-secondary); font-size: 0.88rem; }
+    .schema-card ul li { margin: 0.25rem 0; }
+    .schema-arrow {
+      flex: 0 0 auto;
+      align-self: center;
+      font-family: var(--font-display);
+      font-size: 1.6rem;
+      color: var(--text-muted);
+    }
+    .yes { color: var(--accent-green); font-weight: 600; }
+    .no  { color: var(--error); font-weight: 600; }
+
+    /* --- Structured Metadata 3-layer anatomy --- */
+    .sm-raw {
+      background: var(--surface-raised);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 0.8rem 1rem;
+      font-family: var(--font-mono);
+      font-size: 0.8rem;
+      line-height: 1.7;
+      overflow-x: auto;
+      white-space: nowrap;
+    }
+    .sm-raw .seg-l1 { color: var(--accent-purple); }
+    .sm-raw .seg-l2 { color: var(--accent-blue); }
+    .sm-raw .seg-l3 { color: var(--accent-orange); }
+    .sm-split-arrow {
+      text-align: center;
+      color: var(--text-muted);
+      font-family: var(--font-display);
+      font-size: 0.8rem;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      margin: 0.6rem 0;
+    }
+    .sm-layers { display: flex; flex-direction: column; gap: 0.9rem; }
+    .sm-layer {
+      border: 1px solid var(--border);
+      border-left-width: 4px;
+      border-radius: var(--radius-sm);
+      background: var(--surface-raised);
+      padding: 0.9rem 1.1rem;
+      will-change: transform, opacity;
+    }
+    .sm-layer.l1 { border-left-color: var(--accent-purple); }
+    .sm-layer.l2 { border-left-color: var(--accent-blue); }
+    .sm-layer.l3 { border-left-color: var(--accent-orange); }
+    .sm-layer .sm-title {
+      font-family: var(--font-display); font-weight: 600; text-transform: uppercase;
+      letter-spacing: 0.07em; font-size: 0.78rem; margin-bottom: 0.35rem;
+      display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap;
+    }
+    .sm-layer.l1 .sm-title { color: var(--accent-purple); }
+    .sm-layer.l2 .sm-title { color: var(--accent-blue); }
+    .sm-layer.l3 .sm-title { color: var(--accent-orange); }
+    .sm-example {
+      font-family: var(--font-mono); font-size: 0.8rem;
+      background: var(--bg); border: 1px solid var(--border); border-radius: 4px;
+      padding: 0.4rem 0.6rem; margin: 0.3rem 0 0.5rem; overflow-x: auto; white-space: nowrap;
+    }
+    .sm-layer ul { margin: 0.3rem 0 0; padding-left: 1.1rem; font-size: 0.85rem; color: var(--text-secondary); }
+    .sm-layer ul li { margin: 0.15rem 0; }
+    .badge-new {
+      display: inline-block; font-family: var(--font-mono); font-size: 0.65rem;
+      background: rgba(56, 189, 248, 0.15); color: var(--accent-blue);
+      border: 1px solid var(--accent-blue); border-radius: 999px; padding: 0.05rem 0.5rem;
+    }
+
+    /* --- Cardinality calculator --- */
+    .calc-readout { font-size: 0.92rem; color: var(--accent-orange); margin: 0.2rem 0 0.8rem; }
+    .calc-result {
+      border: 1px solid var(--border); border-left-width: 4px; border-radius: var(--radius-sm);
+      padding: 0.7rem 0.9rem; margin: 0.6rem 0; font-size: 0.9rem; background: var(--surface-raised);
+    }
+    .calc-result.labels { border-left-color: var(--accent-purple); }
+    .calc-result.meta   { border-left-color: var(--accent-blue); }
+    .calc-result .big { font-family: var(--font-mono); font-size: 1.25rem; display: block; }
+    .calc-result.labels .big { color: var(--accent-purple); }
+    .calc-result.meta .big { color: var(--accent-blue); }
+    .chart-box { position: relative; height: 300px; min-width: 0; }
+
+    /* --- OTLP pipeline diagram --- */
+    .otlp-field rect {
+      fill: var(--surface-raised); stroke: var(--border); stroke-width: 1.2; cursor: pointer;
+    }
+    .otlp-field:hover rect, .otlp-field:focus rect { stroke: var(--accent-orange); }
+    .otlp-field.selected rect { stroke: var(--accent-orange); stroke-width: 2; }
+    .otlp-field.dim { opacity: 0.35; }
+    .otlp-field { outline: none; }
+    .of-key { font-family: var(--font-mono); font-size: 12px; fill: var(--text-primary); }
+    .of-val { font-family: var(--font-mono); font-size: 10.5px; fill: var(--text-secondary); }
+    .otlp-dest-title { font-family: var(--font-display); font-weight: 600; font-size: 11px; letter-spacing: 0.06em; }
+    .otlp-dest-sub { font-family: var(--font-mono); font-size: 9px; fill: var(--text-secondary); }
+    .otlp-out { font-family: var(--font-mono); font-size: 10px; }
+    .otlp-map-path { fill: none; stroke-width: 1.8; }
+    .otlp-map-path.dimmed { opacity: 0.15; }
+
+    /* --- before/after OTLP cards --- */
+    .ba-card { border-top: 3px solid var(--accent-purple); }
+    .ba-card.after { border-top-color: var(--accent-green); }
+    .ba-flow {
+      font-family: var(--font-mono); font-size: 0.78rem; line-height: 1.9;
+      background: var(--surface-raised); border: 1px solid var(--border);
+      border-radius: var(--radius-sm); padding: 0.7rem 0.9rem; margin: 0.7rem 0; overflow-x: auto;
+    }
+    .ba-card ul { padding-left: 1.1rem; color: var(--text-secondary); font-size: 0.88rem; }
+    .ba-card ul li { margin: 0.3rem 0; }
+
+    /* --- Bloom filter bit demo --- */
+    .bit-grid {
+      display: grid;
+      grid-template-columns: repeat(16, minmax(28px, 1fr));
+      gap: 5px;
+      margin: 0.8rem 0 1rem;
+      min-width: 540px;
+    }
+    .bit-wrap { overflow-x: auto; }
+    .bit {
+      background: var(--surface-raised); border: 1px solid var(--border); border-radius: 5px;
+      text-align: center; padding: 3px 0 5px; transition: background 0.25s, border-color 0.25s, box-shadow 0.25s;
+    }
+    .bit .bit-idx { display: block; font-family: var(--font-mono); font-size: 0.6rem; color: var(--text-muted); }
+    .bit .bit-val { display: block; font-family: var(--font-mono); font-size: 0.95rem; color: var(--text-secondary); }
+    .bit.on { background: rgba(249, 115, 22, 0.18); border-color: var(--accent-orange); }
+    .bit.on .bit-val { color: var(--accent-orange); font-weight: 600; }
+    .bit.hit { box-shadow: 0 0 0 2px var(--accent-orange), 0 0 10px rgba(249,115,22,0.7); }
+    .bit.probe { box-shadow: 0 0 0 2px var(--accent-blue), 0 0 10px rgba(56,189,248,0.7); }
+    .bloom-row { display: flex; gap: 0.6rem; flex-wrap: wrap; align-items: center; margin: 0.6rem 0; }
+    .bloom-row input[type="text"] { flex: 1 1 180px; max-width: 260px; }
+    .hashline { font-family: var(--font-mono); font-size: 0.82rem; margin: 0.15rem 0; }
+    .verdict-yes { color: var(--accent-green); font-weight: 600; }
+    .verdict-no { color: var(--text-secondary); font-weight: 600; }
+    .verdict-fp { color: var(--warn); font-weight: 700; }
+
+    /* --- chunk skipping demo --- */
+    .chunk-grid {
+      display: grid; grid-template-columns: repeat(10, 1fr); gap: 4px;
+      max-width: 460px; margin: 0.9rem 0;
+    }
+    .chunk {
+      aspect-ratio: 1 / 1; border-radius: 4px;
+      background: var(--surface-raised); border: 1px solid var(--border);
+      display: flex; align-items: center; justify-content: center;
+      font-family: var(--font-mono); font-size: 0.72rem; color: transparent;
+      transition: background 0.3s, border-color 0.3s, opacity 0.3s, color 0.3s;
+    }
+    .chunk.checking { border-color: var(--accent-blue); box-shadow: 0 0 5px rgba(56,189,248,0.5); }
+    .chunk.skipped { opacity: 0.22; }
+    .chunk.fetched { background: rgba(249,115,22,0.2); border-color: var(--accent-orange); }
+    .chunk.match { background: rgba(52,211,153,0.22); border-color: var(--accent-green); color: var(--accent-green); }
+    .chunk.fp { background: rgba(251,191,36,0.18); border-color: var(--warn); color: var(--warn); }
+    .legend { display: flex; gap: 1rem; flex-wrap: wrap; font-size: 0.8rem; color: var(--text-secondary); margin-top: 0.6rem; }
+    .legend .sw {
+      display: inline-block; width: 13px; height: 13px; border-radius: 3px;
+      vertical-align: -2px; margin-right: 5px; border: 1px solid var(--border); background: var(--surface-raised);
+    }
+    .legend .sw.f { background: rgba(249,115,22,0.3); border-color: var(--accent-orange); }
+    .legend .sw.m { background: rgba(52,211,153,0.3); border-color: var(--accent-green); }
+    .legend .sw.p { background: rgba(251,191,36,0.3); border-color: var(--warn); }
+    .legend .sw.s { opacity: 0.25; }
+    .legend .sw.c { border-color: var(--accent-blue); }
+
+    /* --- bloom architecture --- */
+    .arch-comp { cursor: pointer; outline: none; }
+    .arch-comp:hover .hex-tile, .arch-comp:focus .hex-tile,
+    .arch-comp:hover .arch-rect, .arch-comp:focus .arch-rect { stroke: var(--accent-orange); }
+    .arch-rect { fill: var(--surface-raised); stroke: var(--border); stroke-width: 1.5; }
+    .arch-flow-label { font-family: var(--font-mono); font-size: 9.5px; fill: var(--text-secondary); }
+    .arch-path { fill: none; stroke-width: 1.6; stroke-opacity: 0.55; }
+
+    @media (max-width: 600px) {
+      .schema-card { flex-basis: 290px; }
+      .chunk-grid { max-width: 100%; }
+    }
+  </style>
+</head>
+<body data-chapter="8">
+  <div id="site-nav"></div>
+  <main class="container">
+    <div class="page-nav" data-page-nav></div>
+
+    <header class="chapter-header">
+      <p class="chapter-kicker">Chapter 8 of 10</p>
+      <h1>New in Loki 3.x</h1>
+      <p class="lead">
+        TSDB gave Loki 3.x a faster index — but the headline features are what the new foundation
+        made possible. This chapter dissects three of them: <strong>Structured Metadata</strong>
+        (a third place to put data, between labels and the log line), <strong>native OTLP
+        ingestion</strong> (OpenTelemetry logs without an exporter in the middle), and
+        <strong>Bloom filters</strong> (skipping chunks that definitely don't contain your search
+        string). All three stand on one quiet prerequisite: the schema's evolution from v11 to v13.
+      </p>
+    </header>
+
+    <!-- ======================================================
+         SECTION 1 — Schema evolution v11 → v12 → v13
+         ====================================================== -->
+    <section class="section reveal" id="sec-schema">
+      <h2>1. The foundation: schema v11 → v12 → v13</h2>
+      <p>
+        Every Loki deployment declares its storage schema in <code>schema_config</code>. Each entry
+        says "from this date onward, write index and chunks in this format." New features need new
+        on-disk formats — so each capability below is pinned to a schema version. Scroll through the
+        three generations:
+      </p>
+
+      <div class="schema-track" role="list" aria-label="Timeline of Loki storage schema versions v11, v12 and v13">
+
+        <div class="schema-card v11" role="listitem">
+          <span class="chip purple">Loki 2.0+ · BoltDB era</span>
+          <h3>Schema v11</h3>
+          <ul>
+            <li>Store type: <code>boltdb-shipper</code></li>
+            <li>Index period: <strong>must be 24h</strong>
+              <span class="badge-source" data-tippy-content="BoltDB Shipper requires a 24h index period. Source: grafana.com/docs/loki/latest/operations/storage/boltdb-shipper/">docs: boltdb-shipper</span></li>
+            <li>Basic label indexing + chunk storage</li>
+            <li>Compression: gzip, lz4, snappy</li>
+            <li>Structured metadata: <span class="no">✗ not supported</span></li>
+          </ul>
+<pre><code class="language-yaml">- from: 2022-01-01
+  store: boltdb-shipper
+  object_store: s3
+  schema: v11
+  index:
+    prefix: index_
+    period: 24h</code></pre>
+        </div>
+
+        <div class="schema-arrow" aria-hidden="true">→</div>
+
+        <div class="schema-card v12" role="listitem">
+          <span class="chip green">Loki 2.8+ · TSDB compatible</span>
+          <h3>Schema v12</h3>
+          <ul>
+            <li>Store type: <code>tsdb</code></li>
+            <li>Index period: 24h</li>
+            <li>Same feature set as v11 — but the index lives in TSDB blocks instead of BoltDB files</li>
+            <li>Structured metadata: <span class="no">✗ not yet</span></li>
+          </ul>
+<pre><code class="language-yaml">- from: 2022-11-01
+  store: tsdb
+  object_store: s3
+  schema: v12
+  index:
+    prefix: tsdb_index_
+    period: 24h</code></pre>
+        </div>
+
+        <div class="schema-arrow" aria-hidden="true">→</div>
+
+        <div class="schema-card v13" role="listitem">
+          <span class="chip blue">Loki 2.9+ / 3.0 · current standard</span>
+          <h3>Schema v13</h3>
+          <ul>
+            <li>Store type: <code>tsdb</code> <strong>(required)</strong></li>
+            <li>Adds <strong>Structured Metadata</strong> in chunks: <span class="yes">✓</span></li>
+            <li>Required for Loki 3.0's native OTLP ingestion</li>
+            <li>Loki 3.0 defaults to v13 — and <strong>refuses to start</strong> with structured
+              metadata enabled on v12
+              <span class="badge-source" data-tippy-content="Structured metadata (enabled by default in 3.0) requires schema v13 + tsdb; Loki 3.0 fails startup otherwise. Source: grafana.com/docs/loki/latest/setup/upgrade/#300">docs: upgrade to 3.0</span></li>
+          </ul>
+<pre><code class="language-yaml">- from: 2023-10-20
+  store: tsdb
+  object_store: s3
+  schema: v13
+  index:
+    prefix: tsdb_v13_index_
+    period: 24h</code></pre>
+        </div>
+      </div>
+
+      <div class="callout insight">
+        <div class="callout-title">Key insight — schemas coexist</div>
+        Loki can query across multiple schema versions transparently. If you have v11 data from
+        2022 and v13 data from 2024, a query spanning both date ranges works correctly — Loki
+        routes each sub-query to the right schema handler based on the <code>from</code> dates in
+        <code>schema_config</code>.
+      </div>
+      <span class="badge-source">Source: grafana.com/docs/loki/latest/configure/storage/</span>
+    </section>
+
+    <!-- ======================================================
+         SECTION 2 — Structured Metadata
+         ====================================================== -->
+    <section class="section reveal" id="sec-sm">
+      <h2>2. Structured Metadata — the middle layer</h2>
+      <p>
+        In Loki 2.x a log entry had exactly two parts: <span class="era-2x">labels</span> (indexed,
+        must stay low-cardinality) and the <span class="data-active">log line</span> (opaque text,
+        parsed at query time). Loki 3.x inserts a third layer between them. Watch a single ingested
+        log record separate into its three storage layers:
+      </p>
+
+      <div class="viz" id="sm-anatomy">
+        <div class="sm-raw" aria-label="One incoming log record containing labels, structured metadata and the log line">
+          <span class="seg-l1">{app="nginx", env="prod"}</span>
+          &nbsp;<span class="seg-l2">traceID="abc123-def456" spanID="789xyz" http.status="500"</span>
+          &nbsp;<span class="seg-l3">"2024-01-15T10:30:00Z GET /api/users 500 Internal Server Error"</span>
+        </div>
+        <div class="sm-split-arrow">▼ &nbsp; ingestion separates it into three layers &nbsp; ▼</div>
+
+        <div class="sm-layers" id="sm-layers">
+          <div class="sm-layer l1">
+            <div class="sm-title">Layer 1 — Index labels <span class="chip purple">purple · TSDB index</span></div>
+            <div class="sm-example">{app="nginx", env="prod"}</div>
+            <ul>
+              <li>Stored in the <strong>TSDB index</strong></li>
+              <li>Used to identify which <strong>stream</strong> this log belongs to</li>
+              <li>Should be <strong>LOW cardinality</strong> (a handful of unique values)</li>
+              <li>Rule of thumb: &lt; 10,000 unique combinations total</li>
+            </ul>
+          </div>
+          <div class="sm-layer l2">
+            <div class="sm-title">Layer 2 — Structured metadata <span class="chip blue">blue · in chunk, per line</span> <span class="badge-new">NEW IN 3.x</span></div>
+            <div class="sm-example">traceID="abc123-def456"  spanID="789xyz"  http.status="500"</div>
+            <ul>
+              <li>Stored <strong>per-log-line in the chunk</strong> (NOT in the index)</li>
+              <li>Can be <strong>HIGH cardinality</strong> — unique per request, per trace, per pod</li>
+              <li>Accessible at query time <strong>without parsing</strong> the log content</li>
+              <li>No index cost, no stream-cardinality explosion</li>
+            </ul>
+          </div>
+          <div class="sm-layer l3">
+            <div class="sm-title">Layer 3 — Log line <span class="chip orange">orange · compressed chunk body</span></div>
+            <div class="sm-example">"2024-01-15T10:30:00Z GET /api/users 500 Internal Server Error"</div>
+            <ul>
+              <li>Stored as <strong>compressed text</strong> in the chunk</li>
+              <li>Must be parsed at query time to extract fields</li>
+              <li>Full content available for <code>|=</code>, <code>|~</code>, <code>| json</code> filters</li>
+            </ul>
+          </div>
+        </div>
+
+        <div class="viz-controls">
+          <button class="btn" id="sm-replay" aria-label="Replay the layer separation animation">↺ Replay separation</button>
+        </div>
+        <p class="viz-caption">
+          One log record, three destinations. Only Layer 1 touches the index — Layers 2 and 3 ride
+          along inside the chunk in object storage. Requires schema v13 + TSDB.
+        </p>
+      </div>
+
+      <h3>Why this matters — the cardinality trap</h3>
+      <p>
+        Before Loki 3.x, if you wanted to query logs by trace ID, you had two bad options:
+        <strong>(1)</strong> put <code>traceID</code> in a label → every unique value spawns a new
+        stream → index explosion, or <strong>(2)</strong> leave it buried in the log line → every
+        query must decompress and parse every line. Structured Metadata is the third option: stored
+        alongside the line but outside the line text, pre-parsed, and invisible to the index.
+        Drag the sliders to see the difference:
+      </p>
+
+      <div class="viz" id="calc-viz">
+        <div class="grid-2">
+          <div>
+            <label class="label" for="calc-traces">Unique trace IDs per day</label><br>
+            <input type="range" id="calc-traces" min="1000" max="1000000" step="1000" value="100000"
+                   aria-label="Number of unique trace IDs per day, from 1 thousand to 1 million">
+            <div class="calc-readout" id="calc-traces-val">100,000 / day</div>
+
+            <label class="label" for="calc-days">Retention days</label><br>
+            <input type="range" id="calc-days" min="7" max="90" step="1" value="30"
+                   aria-label="Retention period in days, from 7 to 90">
+            <div class="calc-readout" id="calc-days-val">30 days</div>
+
+            <div class="calc-result labels">
+              <span class="label">If stored as LABELS</span>
+              <span class="big" id="calc-label-size">—</span>
+              <span class="text-secondary" id="calc-label-streams">—</span>
+            </div>
+            <div class="calc-result meta">
+              <span class="label">If stored as STRUCTURED METADATA</span>
+              <span class="big" id="calc-meta-size">—</span>
+              <span class="text-secondary">index unchanged · 0 new streams · values live in chunks</span>
+            </div>
+          </div>
+          <div class="chart-box">
+            <canvas id="calc-chart" role="img"
+                    aria-label="Bar chart comparing estimated index size: trace ID stored as a label grows huge, trace ID stored as structured metadata stays flat"></canvas>
+          </div>
+        </div>
+        <p class="viz-caption" id="calc-caption" aria-live="polite"></p>
+      </div>
+
+      <div class="callout warn">
+        <div class="callout-title">The hidden second cost</div>
+        High-cardinality labels don't just bloat the index. Each unique label combination is a
+        separate stream with its own chunks — millions of one-line streams means millions of tiny,
+        badly-compressed chunks. Structured metadata avoids both problems at once.
+      </div>
+      <span class="badge-source">Source: grafana.com/docs/loki/latest/get-started/labels/structured-metadata/</span>
+    </section>
+
+    <!-- ======================================================
+         SECTION 3 — Native OpenTelemetry support
+         ====================================================== -->
+    <section class="section reveal" id="sec-otlp">
+      <h2>3. Native OpenTelemetry support</h2>
+      <p>
+        Loki 3.0 ships a first-class OTLP endpoint (<code>/otlp/v1/logs</code>). An OpenTelemetry
+        log record is not a flat line — it has <em>resource attributes</em>, <em>log attributes</em>
+        and a <em>body</em>. Loki maps each field to the layer it belongs in. Click any field on the
+        left to see why it lands where it does:
+      </p>
+
+      <div class="viz" id="otlp-viz">
+        <div id="otlp-svg-host"></div>
+        <div class="viz-controls">
+          <button class="btn" id="otlp-replay" aria-label="Replay the field mapping animation">↺ Replay mapping</button>
+        </div>
+        <div class="explain-panel" id="otlp-explain" aria-live="polite">
+          <span class="text-secondary">Click a field of the OTel log record to see its mapping rationale.</span>
+        </div>
+        <p class="viz-caption">
+          Loki's default OTLP attribute configuration maps well-known, low-cardinality resource
+          attributes to labels and everything else to structured metadata. Controlled per-tenant via
+          <code>limits_config.otlp_config</code>.
+        </p>
+      </div>
+
+      <h3>Before vs after: the exporter era ends</h3>
+      <div class="grid-2">
+        <div class="card ba-card">
+          <span class="chip purple">Before — Loki 2.x</span>
+          <h3 class="mt-0" style="margin-top:0.6rem;">OTel Collector + “Loki Exporter”</h3>
+          <div class="ba-flow">
+            OTel SDK → Collector → <strong>Loki Exporter</strong><br>
+            &nbsp;&nbsp;↳ flattens record → labels + text line<br>
+            &nbsp;&nbsp;↳ pushes to Loki's classic push API
+          </div>
+          <ul>
+            <li>The exporter had to <strong>flatten</strong> the structured OTel record into Loki's two-layer model.</li>
+            <li>You had to choose for <code>trace_id</code>: <strong>label → cardinality explosion</strong>, or <strong>drop it into the line → can't query by trace ID without parsing everything</strong>.</li>
+            <li>Both options are painful. Most teams lost queryability or blew up their index.</li>
+          </ul>
+        </div>
+        <div class="card ba-card after">
+          <span class="chip green">After — Loki 3.x</span>
+          <h3 class="mt-0" style="margin-top:0.6rem;">Native OTLP endpoint</h3>
+          <div class="ba-flow">
+            OTel SDK → Collector (otlphttp) → <strong>loki:3100/otlp/v1/logs</strong><br>
+            &nbsp;&nbsp;↳ distributor maps fields automatically:<br>
+            &nbsp;&nbsp;&nbsp;&nbsp;labels + structured metadata + line
+          </div>
+          <ul>
+            <li>No exporter, no flattening — Loki speaks OTLP directly.</li>
+            <li><code>trace_id</code>, <code>span_id</code> and friends become <strong>structured metadata</strong>: queryable, zero index cost.</li>
+            <li>Smart defaults; override the mapping per tenant with <code>otlp_config</code>.</li>
+            <li><strong>No compromises.</strong> Requires schema v13.</li>
+          </ul>
+        </div>
+      </div>
+      <span class="badge-source">Source: grafana.com/docs/loki/latest/send-data/otel/</span>
+    </section>
+
+    <!-- ======================================================
+         SECTION 4 — Bloom filters
+         ====================================================== -->
+    <section class="section reveal" id="sec-bloom">
+      <h2>4. Bloom filters — query acceleration <span class="chip orange">experimental</span></h2>
+      <p>
+        “Needle in a haystack” queries — <code>|= "OutOfMemoryError"</code>, a trace ID, a request
+        ID — force Loki to download and scan every chunk of every matching stream. Bloom filters
+        let queriers <em>skip</em> most of those chunks. To trust the skipping, you first need to
+        feel how a Bloom filter works.
+      </p>
+
+      <h3>Part 1 — Build a Bloom filter with your own hands</h3>
+      <p>
+        Below is a real 32-bit Bloom filter running in your browser. Adding a word runs it through
+        <strong>3 hash functions</strong> (FNV-1a, djb2, sdbm — each reduced mod 32); each hash
+        flips one bit to 1. Testing a word checks those same 3 positions.
+      </p>
+
+      <div class="viz" id="bloom-demo">
+        <div class="bit-wrap">
+          <div class="bit-grid" id="bit-grid" role="img" aria-label="A 32-bit Bloom filter bit array. Bits set to 1 are highlighted."></div>
+        </div>
+
+        <div class="bloom-row">
+          <input type="text" id="bloom-add-input" maxlength="24" placeholder="word to add…" aria-label="Word to add to the Bloom filter">
+          <button class="btn btn-primary" id="bloom-add-btn" aria-label="Add word to the Bloom filter">+ Add to set</button>
+          <span class="text-muted" style="font-size:0.8rem;">quick add:</span>
+          <span id="bloom-suggest"></span>
+        </div>
+        <div class="bloom-row">
+          <input type="text" id="bloom-test-input" maxlength="24" placeholder="word to test…" aria-label="Word to test for membership">
+          <button class="btn" id="bloom-test-btn" aria-label="Test whether the word might be in the set">? Test membership</button>
+          <button class="btn" id="bloom-fp-btn" aria-label="Search for a word that produces a false positive">⚠ Show me a false positive</button>
+          <button class="btn btn-ghost" id="bloom-reset-btn" aria-label="Reset the Bloom filter">↺ Reset</button>
+        </div>
+
+        <div class="explain-panel" id="bloom-output" aria-live="polite">
+          <span class="text-secondary">Add a few words, then test membership — including words you never added.</span>
+        </div>
+        <div style="margin-top:0.7rem;">
+          <span class="label">Words actually added:</span>
+          <span id="bloom-words"><span class="text-muted" style="font-size:0.85rem;"> none yet</span></span>
+        </div>
+      </div>
+
+      <div class="callout insight">
+        <div class="callout-title">Key insight — lies in one direction only</div>
+        A Bloom filter can give <strong>false positives</strong> (says “maybe present” when the word
+        was never added) but <strong>NEVER false negatives</strong> (never says “definitely absent”
+        for something that was added). That asymmetry is exactly what makes it safe for skipping
+        chunks: when the filter says “not present,” the chunk can be skipped with 100% certainty.
+      </div>
+
+      <h3>Part 2 — Skipping chunks at query time</h3>
+      <p>
+        Now scale it up. The query
+        <code>{app="nginx"} |= "OutOfMemoryError"</code> matches streams whose chunks span 100
+        chunk files in object storage. Run it both ways:
+      </p>
+
+      <div class="viz" id="skip-demo">
+        <div class="viz-controls">
+          <button class="btn" id="skip-without-btn" aria-label="Run the query without Bloom filters">Run WITHOUT Bloom filters</button>
+          <button class="btn btn-primary" id="skip-with-btn" aria-label="Run the query with Bloom filters">Run WITH Bloom filters</button>
+          <button class="btn btn-ghost" id="skip-reset-btn" aria-label="Reset the chunk grid">↺ Reset</button>
+        </div>
+        <div class="chunk-grid" id="chunk-grid" role="img"
+             aria-label="Grid of 100 chunks. Without Bloom filters all 100 are fetched; with Bloom filters 82 are skipped and only 18 fetched."></div>
+        <div class="legend">
+          <span><span class="sw c"></span>checking bloom</span>
+          <span><span class="sw s"></span>skipped (“definitely not”)</span>
+          <span><span class="sw f"></span>fetched &amp; scanned</span>
+          <span><span class="sw m"></span>✓ true match</span>
+          <span><span class="sw p"></span>✗ false positive (fetched, no match)</span>
+        </div>
+        <div class="explain-panel" id="skip-stats" aria-live="polite">
+          <span class="text-secondary">Pick a mode above to run the query.</span>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr><th></th><th>Chunks fetched</th><th>Data downloaded</th><th>Approx. time</th><th>Matches found</th></tr>
+            </thead>
+            <tbody>
+              <tr><td>Without Bloom</td><td>100</td><td>100 × 5 MB = <strong>500 MB</strong></td><td>~8.0 s</td><td>15</td></tr>
+              <tr><td>With Bloom</td><td><strong>18</strong> (15 hits + 3 false positives)</td><td>18 × 5 MB = <strong>90 MB</strong></td><td><strong>~1.4 s</strong></td><td>15 — same answer</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="viz-caption">
+          Best case for Bloom filters: rare strings — error messages, UUIDs, trace IDs — that
+          appear in &lt; 20% of chunks. The false positives cost a few wasted fetches, never a
+          wrong answer.
+        </p>
+      </div>
+
+      <h3>Part 3 — The Bloom machinery in Loki 3.x</h3>
+      <p>
+        Someone has to build all those per-chunk Bloom filters in the background, and someone has to
+        answer queriers' “could this chunk contain X?” questions. Since Loki 3.3 that's three
+        components. Click any of them:
+      </p>
+
+      <div class="viz" id="arch-viz">
+        <div id="arch-svg-host"></div>
+        <div class="explain-panel" id="arch-explain" aria-live="polite">
+          <span class="text-secondary">Click a component to see its job.</span>
+        </div>
+        <p class="viz-caption">
+          Build path (green, left): Planner schedules, Builder constructs and uploads bloom blocks.
+          Query path (blue, right): the Querier asks the Bloom Gateway before fetching chunks.
+        </p>
+      </div>
+
+      <div class="callout era3">
+        <div class="callout-title">3.0 → 3.3 evolution</div>
+        In Loki 3.0, Bloom filters indexed <strong>free-text tokens</strong> from log lines and were
+        built by a single <strong>Bloom Compactor</strong> component. In Loki 3.3 the architecture
+        changed twice over: the Bloom Compactor was <strong>replaced by the Bloom Planner + Bloom
+        Builder split</strong> (more efficient, horizontally scalable bloom construction), and blooms
+        now index <strong>structured-metadata values</strong> — trace IDs, span IDs, request IDs —
+        instead of free-text tokens. That's a better fit: structured-metadata values are exactly the
+        “needle in a haystack” lookups Bloom filters excel at.
+      </div>
+      <div>
+        <span class="chip purple">Loki 3.0 — Bloom Compactor · free-text tokens (deprecated)</span>
+        <span class="text-muted" aria-hidden="true"> → </span>
+        <span class="chip green">Loki 3.3+ — Planner + Builder · structured-metadata values</span>
+      </div>
+      <p>
+        <span class="badge-source">Source: grafana.com/docs/loki/latest/operations/bloom-filters/</span>
+        <span class="badge-source">Source: grafana.com/docs/loki/latest/release-notes/v3-3/</span>
+      </p>
+    </section>
+
+    <!-- ======================================================
+         Wrap-up
+         ====================================================== -->
+    <section class="section reveal">
+      <h2>Where this leaves us</h2>
+      <p>
+        One schema bump (v13) unlocked a third storage layer; that layer made native OTLP mapping
+        possible without compromises; and in 3.3+ the very same structured-metadata values became
+        the things Bloom filters index. The three features of this chapter aren't a grab-bag —
+        they're one design decision compounding. Next up: the language you use to query all of it —
+        LogQL.
+      </p>
+    </section>
+
+    <div class="page-nav" data-page-nav></div>
+  </main>
+  <div id="site-footer"></div>
+  <script defer src="./nav.js"></script>
+  <script>
+  // ============================================================
+  // CHAPTER 8 — New in Loki 3.x
+  // (Structured Metadata, Native OTLP, Bloom Filters)
+  // All sections are self-contained IIFEs, gated by
+  // LokiShared.onVisible so nothing animates off-screen.
+  // ============================================================
+  window.addEventListener('DOMContentLoaded', function () {
+    'use strict';
+    var S = window.LokiShared;
+    var C = S.COLORS;
+
+    // --- Section 0: Tooltips (Tippy on all data-tippy-content elements) ---
+    var TOOLTIPS = (function () {
+      if (window.tippy) {
+        window.tippy('[data-tippy-content]', { theme: 'loki', touch: true });
+      }
+      return true;
+    })();
+
+    // --- Section A: Structured Metadata 3-layer anatomy (animated layer separation) ---
+    // Source: https://grafana.com/docs/loki/latest/get-started/labels/structured-metadata/
+    var SM_ANATOMY = (function () {
+      var box = document.getElementById('sm-anatomy');
+      if (!box) return null;
+      var layers = Array.prototype.slice.call(box.querySelectorAll('.sm-layer'));
+
+      function showFinal() {
+        layers.forEach(function (l) { l.style.opacity = '1'; l.style.transform = 'none'; });
+      }
+      function run() {
+        if (S.reducedMotion() || !window.anime) { showFinal(); return; }
+        // collapse all three layers onto the raw record, then separate
+        layers.forEach(function (l, i) {
+          l.style.opacity = '0';
+          l.style.transform = 'translateY(' + (-40 - i * 50) + 'px)';
+        });
+        window.anime({
+          targets: layers,
+          translateY: 0,
+          opacity: 1,
+          delay: window.anime.stagger(240),
+          duration: 700,
+          easing: 'easeOutCubic'
+        });
+      }
+
+      S.onVisible(box, { enter: run, once: true, threshold: 0.25 });
+      document.getElementById('sm-replay').addEventListener('click', run);
+      return { run: run };
+    })();
+
+    // --- Section B: Cardinality calculator (sliders + Chart.js exploding-vs-flat bars) ---
+    // Source: https://grafana.com/docs/loki/latest/get-started/labels/cardinality/
+    var CARDINALITY_CALC = (function () {
+      var viz = document.getElementById('calc-viz');
+      if (!viz) return null;
+
+      var BYTES_PER_STREAM_INDEX = 1024; // ~1 KiB index footprint per stream: series record,
+                                         // label strings, postings entries. Illustrative
+                                         // order-of-magnitude estimate — the point is the SHAPE
+                                         // of the growth, not the exact constant.
+      var BASELINE_INDEX_GB = 0.5;       // illustrative baseline index size of a healthy,
+                                         // low-cardinality cluster
+
+      var traceEl = document.getElementById('calc-traces');
+      var daysEl = document.getElementById('calc-days');
+      var chart = null;
+
+      function fmtInt(n) { return n.toLocaleString('en-US'); }
+      function fmtGB(gb) {
+        if (gb < 1) return (gb * 1000).toFixed(0) + ' MB';
+        if (gb < 10) return gb.toFixed(1) + ' GB';
+        return gb.toFixed(0) + ' GB';
+      }
+
+      function compute() {
+        var traces = parseInt(traceEl.value, 10);
+        var days = parseInt(daysEl.value, 10);
+        var streams = traces * days; // every unique label value = its own stream
+        var labelGB = BASELINE_INDEX_GB + (streams * BYTES_PER_STREAM_INDEX) / 1e9;
+        return { traces: traces, days: days, streams: streams, labelGB: labelGB };
+      }
+
+      function render() {
+        var r = compute();
+        document.getElementById('calc-traces-val').textContent = fmtInt(r.traces) + ' / day';
+        document.getElementById('calc-days-val').textContent = r.days + ' days';
+        document.getElementById('calc-label-size').textContent = '~' + fmtGB(r.labelGB) + ' of index';
+        document.getElementById('calc-label-streams').textContent =
+          fmtInt(r.streams) + ' streams created — one per unique trace ID';
+        document.getElementById('calc-meta-size').textContent =
+          '~' + fmtGB(BASELINE_INDEX_GB) + ' of index (0 growth)';
+        document.getElementById('calc-caption').textContent =
+          'At ' + fmtInt(r.traces) + ' trace IDs/day over ' + r.days +
+          ' days, the label approach adds ' + fmtInt(r.streams) +
+          ' streams to the index. The structured-metadata bar does not move.';
+        if (chart) {
+          chart.data.datasets[0].data = [r.labelGB, BASELINE_INDEX_GB];
+          chart.update();
+        }
+      }
+
+      function initChart() {
+        if (chart || !window.Chart) { render(); return; }
+        var ctx = document.getElementById('calc-chart').getContext('2d');
+        chart = new window.Chart(ctx, {
+          type: 'bar',
+          data: {
+            labels: ['trace_id as LABEL', 'trace_id as STRUCTURED METADATA'],
+            datasets: [{
+              data: [0, 0],
+              backgroundColor: [C.purple, C.blue],
+              borderRadius: 6,
+              maxBarThickness: 110
+            }]
+          },
+          options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            // Hard rule: zero animation on mobile / reduced motion
+            animation: { duration: (S.isMobile() || S.reducedMotion()) ? 0 : 350 },
+            plugins: {
+              legend: { display: false },
+              tooltip: {
+                callbacks: {
+                  label: function (item) { return '~' + fmtGB(item.parsed.y) + ' estimated index size'; }
+                }
+              }
+            },
+            scales: {
+              y: {
+                beginAtZero: true,
+                title: { display: true, text: 'estimated index size (GB)', color: C.textSecondary },
+                ticks: { color: C.textSecondary },
+                grid: { color: C.border }
+              },
+              x: { ticks: { color: C.textSecondary, font: { size: 10 } }, grid: { display: false } }
+            }
+          }
+        });
+        render();
+      }
+
+      traceEl.addEventListener('input', render);
+      daysEl.addEventListener('input', render);
+      render(); // text readouts work even before the chart lazily initializes
+      S.onVisible(viz, { enter: initChart, once: true, threshold: 0.2 });
+      return { render: render };
+    })();
+
+    // --- Section C: OTLP log-record pipeline (D3, animated field-mapping arrows) ---
+    // Source: https://grafana.com/docs/loki/latest/send-data/otel/
+    var OTLP_PIPELINE = (function () {
+      var host = document.getElementById('otlp-svg-host');
+      if (!host || !window.d3) return null;
+      var d3 = window.d3;
+
+      var DESTS = {
+        label: { title: 'INDEX LABELS', sub: 'stream identity · indexed in TSDB', color: C.purple, y: 36, h: 100 },
+        meta:  { title: 'STRUCTURED METADATA', sub: 'per log line in chunk · NOT indexed', color: C.blue, y: 152, h: 200 },
+        line:  { title: 'LOG LINE', sub: 'compressed text in chunk body', color: C.orange, y: 368, h: 66 }
+      };
+
+      var FIELDS = [
+        { key: 'resource.service.name', val: '"payment-service"', dest: 'label', slot: 0,
+          out: 'service_name="payment-service"',
+          note: 'Predictable and low-cardinality — the default otlp_config promotes well-known resource attributes like service.name to index labels.' },
+        { key: 'resource.k8s.namespace.name', val: '"production"', dest: 'label', slot: 1,
+          out: 'k8s_namespace_name="production"',
+          note: 'A cluster has a handful of namespaces — low cardinality, safe to index as a label. Dots become underscores.' },
+        { key: 'resource.k8s.pod.name', val: '"payment-service-7d8f9c-xk2p9"', dest: 'meta', slot: 0,
+          out: 'pod_name="payment-service-7d8f9c-xk2p9"',
+          note: 'High cardinality — pod names churn with every rollout. As structured metadata it stays queryable with zero index cost.' },
+        { key: 'attributes.http.status_code', val: '500', dest: 'meta', slot: 1,
+          out: 'http_status_code="500"',
+          note: 'Medium cardinality log attribute → structured metadata. Filter on it at query time without parsing the line.' },
+        { key: 'attributes.http.method', val: '"POST"', dest: 'meta', slot: 2,
+          out: 'http_method="POST"',
+          note: 'Log attributes that are not promoted to labels land in structured metadata by default.' },
+        { key: 'attributes.trace_id', val: '"abc123def456"', dest: 'meta', slot: 3,
+          out: 'trace_id="abc123def456"',
+          note: 'Unique per request — the classic cardinality bomb as a label. As structured metadata it is the canonical logs↔traces link.' },
+        { key: 'attributes.span_id', val: '"789xyz012"', dest: 'meta', slot: 4,
+          out: 'span_id="789xyz012"',
+          note: 'Very high cardinality (unique per span) → structured metadata, never a label.' },
+        { key: 'body', val: '"Payment processing failed: timeout after 5000ms"', dest: 'line', slot: 0,
+          out: '"Payment processing failed: timeout after 5000ms"',
+          note: 'The OTel body becomes the Loki log line — compressed into the chunk, parsed only when a query needs it.' }
+      ];
+
+      var ROW_Y0 = 44, ROW_H = 44, ROW_GAP = 50, ROW_W = 330, ROW_X = 14;
+      var DEST_X = 620, DEST_W = 248;
+
+      var svg = d3.select(host).append('svg')
+        .attr('viewBox', '0 0 880 470')
+        .attr('role', 'img')
+        .attr('aria-label', 'Diagram mapping the fields of an OpenTelemetry log record to Loki destinations: service.name and k8s.namespace.name become index labels; pod name, http attributes, trace_id and span_id become structured metadata; the body becomes the log line.')
+        .style('min-width', '720px');
+
+      svg.append('text').attr('x', ROW_X).attr('y', 24)
+        .attr('class', 'otlp-dest-title').attr('fill', C.textSecondary)
+        .text('OTEL LOG RECORD (JSON)');
+      svg.append('text').attr('x', DEST_X).attr('y', 24)
+        .attr('class', 'otlp-dest-title').attr('fill', C.textSecondary)
+        .text('LOKI 3.x DESTINATIONS');
+
+      // destination boxes
+      Object.keys(DESTS).forEach(function (k) {
+        var dst = DESTS[k];
+        svg.append('rect')
+          .attr('x', DEST_X).attr('y', dst.y).attr('width', DEST_W).attr('height', dst.h)
+          .attr('rx', 8).attr('fill', dst.color).attr('fill-opacity', 0.07)
+          .attr('stroke', dst.color).attr('stroke-width', 1.4);
+        svg.append('text').attr('x', DEST_X + 12).attr('y', dst.y + 17)
+          .attr('class', 'otlp-dest-title').attr('fill', dst.color).text(dst.title);
+        svg.append('text').attr('x', DEST_X + 12).attr('y', dst.y + 29)
+          .attr('class', 'otlp-dest-sub').text(dst.sub);
+      });
+
+      function rowCy(i) { return ROW_Y0 + i * ROW_GAP + ROW_H / 2; }
+      function destCy(f) {
+        var dst = DESTS[f.dest];
+        if (f.dest === 'line') return dst.y + 44;
+        return dst.y + 44 + f.slot * 30;
+      }
+
+      // mapping paths (drawn before rows so rows sit on top)
+      var pathNodes = [];
+      var paths = svg.selectAll('path.otlp-map-path').data(FIELDS).enter().append('path')
+        .attr('class', 'otlp-map-path')
+        .attr('stroke', function (d) { return DESTS[d.dest].color; })
+        .attr('d', function (d, i) {
+          var sy = rowCy(i), ty = destCy(d);
+          return 'M' + (ROW_X + ROW_W) + ',' + sy + ' C480,' + sy + ' 500,' + ty + ' ' + DEST_X + ',' + ty;
+        })
+        .each(function () { pathNodes.push(this); });
+
+      // mapped-output texts inside destination boxes (revealed as dots arrive)
+      var outNodes = [];
+      svg.selectAll('text.otlp-out').data(FIELDS).enter().append('text')
+        .attr('class', 'otlp-out')
+        .attr('x', DEST_X + 12)
+        .attr('y', function (d) { return destCy(d) + 3; })
+        .attr('fill', function (d) { return DESTS[d.dest].color; })
+        .attr('opacity', 0.15)
+        .text(function (d) { return d.out.length > 40 ? d.out.slice(0, 39) + '…' : d.out; })
+        .each(function () { outNodes.push(this); });
+
+      // traveling dots
+      var dotNodes = [];
+      svg.selectAll('circle.otlp-dot').data(FIELDS).enter().append('circle')
+        .attr('r', 4.5).attr('class', 'flow-dot')
+        .attr('fill', function (d) { return DESTS[d.dest].color; })
+        .attr('opacity', 0)
+        .each(function () { dotNodes.push(this); });
+
+      // field rows (clickable + keyboard accessible)
+      var rows = svg.selectAll('g.otlp-field').data(FIELDS).enter().append('g')
+        .attr('class', 'otlp-field')
+        .attr('tabindex', 0)
+        .attr('role', 'button')
+        .attr('aria-label', function (d) {
+          var destName = d.dest === 'label' ? 'index label' : d.dest === 'meta' ? 'structured metadata' : 'log line';
+          return d.key + ' maps to ' + destName;
+        })
+        .attr('transform', function (d, i) { return 'translate(' + ROW_X + ',' + (ROW_Y0 + i * ROW_GAP) + ')'; });
+      rows.append('rect').attr('width', ROW_W).attr('height', ROW_H).attr('rx', 7);
+      rows.append('text').attr('class', 'of-key').attr('x', 12).attr('y', 18)
+        .text(function (d) { return d.key; });
+      rows.append('text').attr('class', 'of-val').attr('x', 12).attr('y', 34)
+        .text(function (d) { return d.val.length > 44 ? d.val.slice(0, 43) + '…' : d.val; });
+
+      var explain = document.getElementById('otlp-explain');
+      function select(f) {
+        rows.classed('selected', function (d) { return d === f; })
+            .classed('dim', function (d) { return d !== f; });
+        paths.classed('dimmed', function (d) { return d !== f; })
+             .attr('stroke-width', function (d) { return d === f ? 3 : 1.8; });
+        var destName = f.dest === 'label' ? 'INDEX LABEL (purple — indexed in TSDB)'
+                     : f.dest === 'meta' ? 'STRUCTURED METADATA (blue — in chunk, not indexed)'
+                     : 'LOG LINE (orange — compressed chunk body)';
+        explain.innerHTML =
+          '<strong style="font-family:var(--font-mono);">' + f.key + '</strong> → ' + destName +
+          '<br><code>' + f.out.replace(/</g, '&lt;') + '</code>' +
+          '<br><span class="text-secondary">' + f.note + '</span>';
+      }
+      rows.on('click', function (ev, d) { select(d); })
+          .on('keydown', function (ev, d) {
+            if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); select(d); }
+          });
+
+      function resetMappingVisuals() {
+        rows.classed('selected', false).classed('dim', false);
+        paths.classed('dimmed', false).attr('stroke-width', 1.8);
+      }
+
+      var played = false;
+      function play() {
+        resetMappingVisuals();
+        paths.interrupt();
+        d3.selectAll(dotNodes).interrupt().attr('opacity', 0);
+        if (S.reducedMotion()) {
+          paths.attr('stroke-dasharray', null).attr('stroke-dashoffset', null);
+          d3.selectAll(outNodes).attr('opacity', 1);
+          return;
+        }
+        d3.selectAll(outNodes).attr('opacity', 0.15);
+        FIELDS.forEach(function (f, i) {
+          var node = pathNodes[i];
+          var L = node.getTotalLength();
+          d3.select(node)
+            .attr('stroke-dasharray', L)
+            .attr('stroke-dashoffset', L)
+            .transition().delay(i * 170).duration(560).ease(d3.easeCubicOut)
+            .attr('stroke-dashoffset', 0);
+          d3.select(dotNodes[i])
+            .attr('opacity', 1)
+            .transition().delay(i * 170).duration(560).ease(d3.easeCubicOut)
+            .attrTween('transform', function () {
+              return function (t) {
+                var pt = node.getPointAtLength(t * L);
+                return 'translate(' + pt.x + ',' + pt.y + ')';
+              };
+            })
+            .on('end', function () {
+              d3.select(this).attr('opacity', 0);
+              d3.select(outNodes[i]).transition().duration(220).attr('opacity', 1);
+            });
+        });
+      }
+
+      S.onVisible(document.getElementById('otlp-viz'), {
+        enter: function () { if (!played) { played = true; play(); } },
+        exit: function () { paths.interrupt(); d3.selectAll(dotNodes).interrupt().attr('opacity', 0); },
+        threshold: 0.25
+      });
+      document.getElementById('otlp-replay').addEventListener('click', play);
+      return { play: play };
+    })();
+
+    // --- Section D: Hands-on Bloom filter (pure JS — 32 bits, 3 real hash functions) ---
+    // Standard string hashes (FNV-1a, djb2, sdbm) reduced mod 32. Loki's real blooms use
+    // n-gram tokenizers + larger arrays, but the mechanics are identical.
+    // Source: https://grafana.com/docs/loki/latest/operations/bloom-filters/
+    var BLOOM_DEMO = (function () {
+      var grid = document.getElementById('bit-grid');
+      if (!grid) return null;
+
+      var BITS = 32;          // tiny on purpose, so false positives are easy to demonstrate
+      var bits = new Array(BITS).fill(false);
+      var added = []; // words actually added (ground truth the filter does NOT have)
+      var timers = [];
+
+      function later(fn, ms) {
+        if (S.reducedMotion()) { fn(); return; }
+        timers.push(setTimeout(fn, ms));
+      }
+      function clearTimers() { timers.forEach(clearTimeout); timers = []; }
+
+      // -- the three hash functions (real, standard algorithms) --
+      function hashFNV1a(str) { // FNV-1a 32-bit
+        var h = 0x811c9dc5;
+        for (var i = 0; i < str.length; i++) {
+          h ^= str.charCodeAt(i);
+          h = Math.imul(h, 0x01000193) >>> 0;
+        }
+        return h >>> 0;
+      }
+      function hashDJB2(str) { // djb2 (xor variant)
+        var h = 5381;
+        for (var i = 0; i < str.length; i++) {
+          h = (Math.imul(h, 33) ^ str.charCodeAt(i)) >>> 0;
+        }
+        return h >>> 0;
+      }
+      function hashSDBM(str) { // sdbm
+        var h = 0;
+        for (var i = 0; i < str.length; i++) {
+          h = (str.charCodeAt(i) + (h << 6) + (h << 16) - h) >>> 0;
+        }
+        return h >>> 0;
+      }
+      function positions(word) {
+        return [hashFNV1a(word) % BITS, hashDJB2(word) % BITS, hashSDBM(word) % BITS];
+      }
+
+      // -- build the bit cells --
+      var cells = [];
+      for (var i = 0; i < BITS; i++) {
+        var cell = document.createElement('div');
+        cell.className = 'bit';
+        cell.innerHTML = '<span class="bit-idx">' + i + '</span><span class="bit-val">0</span>';
+        grid.appendChild(cell);
+        cells.push(cell);
+      }
+      function renderBits() {
+        for (var k = 0; k < BITS; k++) {
+          cells[k].classList.toggle('on', bits[k]);
+          cells[k].querySelector('.bit-val').textContent = bits[k] ? '1' : '0';
+        }
+        grid.setAttribute('aria-label',
+          'A 32-bit Bloom filter bit array. ' + bits.filter(Boolean).length + ' of 32 bits are set to 1.');
+      }
+      function flash(idx, cls, ms) {
+        cells[idx].classList.add(cls);
+        later(function () { cells[idx].classList.remove(cls); }, ms || 1400);
+      }
+
+      var out = document.getElementById('bloom-output');
+      var wordsBox = document.getElementById('bloom-words');
+      function renderWords() {
+        if (!added.length) {
+          wordsBox.innerHTML = '<span class="text-muted" style="font-size:0.85rem;"> none yet</span>';
+          return;
+        }
+        wordsBox.innerHTML = added.map(function (w) {
+          return '<span class="chip orange">' + w.replace(/</g, '&lt;') + '</span>';
+        }).join('');
+      }
+      function norm(w) { return (w || '').trim().toLowerCase().replace(/</g, ''); }
+
+      function addWord(word) {
+        word = norm(word);
+        if (!word) return;
+        clearTimers();
+        var pos = positions(word);
+        var already = added.indexOf(word) !== -1;
+        if (!already) added.push(word);
+        var html = '<strong>Added “' + word + '”</strong>' + (already ? ' <span class="text-muted">(again — idempotent, same bits)</span>' : '') + '<br>';
+        var names = ['fnv1a', 'djb2', 'sdbm'];
+        pos.forEach(function (p, k) {
+          later(function () {
+            bits[p] = true;
+            renderBits();
+            flash(p, 'hit');
+          }, k * 320);
+          html += '<div class="hashline">h' + (k + 1) + ' (' + names[k] + ')(“' + word + '”) = ' + p +
+                  ' → bit <strong style="color:var(--accent-orange)">' + p + '</strong> flips to 1</div>';
+        });
+        out.innerHTML = html;
+        renderWords();
+        document.getElementById('bloom-add-input').value = '';
+      }
+
+      function testWord(word, fpMode) {
+        word = norm(word);
+        if (!word) return;
+        clearTimers();
+        var pos = positions(word);
+        var wasAdded = added.indexOf(word) !== -1;
+        var allSet = pos.every(function (p) { return bits[p]; });
+        var html = '<strong>Testing “' + word + '”</strong> → checking bits ' + pos.join(', ') + '<br>';
+        pos.forEach(function (p, k) {
+          later(function () { flash(p, 'probe', 1800); }, k * 300);
+          html += '<div class="hashline">bit ' + p + ' = ' + (bits[p] ? '1' : '0') + '</div>';
+        });
+        if (!allSet) {
+          var zero = pos.filter(function (p) { return !bits[p]; })[0];
+          html += '<div class="hashline"><span class="verdict-no">Bit ' + zero +
+            ' is 0 → “' + word + '” is DEFINITELY NOT in the set.</span> (true negative — Bloom filters never miss this call)</div>';
+        } else if (wasAdded) {
+          html += '<div class="hashline"><span class="verdict-yes">Bits ' + pos.join(', ') +
+            ' are ALL 1 → “' + word + '” MIGHT be in the set.</span> It was indeed added — a true positive.</div>';
+        } else {
+          html += '<div class="hashline"><span class="verdict-fp">FALSE POSITIVE!</span> Bits ' + pos.join(', ') +
+            ' happen to already be 1 from other words — the filter says “maybe present” for a word that was <strong>never added</strong>. ' +
+            'Bloom filters can lie about presence, but never about absence.</div>';
+        }
+        if (fpMode) {
+          html = '<span class="chip orange">false-positive hunt</span><br>' + html;
+        }
+        out.innerHTML = html;
+      }
+
+      // -- false-positive hunter: search candidates until one's bits are all set --
+      var CANDIDATES = ['error', 'warn', 'info', 'debug', 'panic', 'fatal', 'trace', 'nginx',
+        'kafka', 'redis', 'mysql', 'postgres', 'cache', 'proxy', 'timeout', 'retry', 'failed',
+        'success', 'login', 'logout', 'token', 'session', 'request', 'response', 'header',
+        'payload', 'socket', 'thread', 'memory', 'disk', 'cpu', 'pod', 'node', 'cluster',
+        'deploy', 'rollout', 'restart', 'crash', 'oom', 'latency', 'metric', 'alert', 'queue',
+        'stream', 'chunk', 'index', 'label', 'series', 'tenant', 'shard', 'flush', 'ingest',
+        'query', 'filter', 'bloom', 'hash', 'block', 'store', 'bucket', 'object', 'region',
+        'zone', 'http', 'grpc', 'json', 'yaml', 'config', 'limit', 'quota', 'burst', 'rate',
+        'auth', 'cert', 'handshake', 'refused', 'denied', 'granted', 'expired', 'invalid',
+        'missing', 'broken', 'healthy', 'ready', 'live', 'probe', 'watch', 'event', 'sync',
+        'commit', 'offset', 'lag', 'batch', 'buffer', 'pool', 'lease', 'lock', 'mutex',
+        'context', 'cancel', 'deadline', 'backoff', 'jitter', 'replica', 'leader', 'follower',
+        'gossip', 'ring', 'member', 'compact', 'merge', 'split', 'upload', 'download', 'fetch',
+        'scan', 'parse', 'decode', 'encode', 'gzip', 'snappy', 'checksum', 'corrupt', 'volume',
+        'mount', 'kernel', 'signal', 'exit', 'spawn', 'fork', 'daemon', 'cron', 'worker'];
+
+      function findFalsePositive() {
+        clearTimers();
+        if (added.length === 0) {
+          out.innerHTML = '<span class="verdict-no">The filter is empty — every test would be a true negative.</span> Add a few words first, then hunt for a false positive.';
+          return;
+        }
+        // pass 1: dictionary candidates
+        for (var i = 0; i < CANDIDATES.length; i++) {
+          var w = CANDIDATES[i];
+          if (added.indexOf(w) === -1 && positions(w).every(function (p) { return bits[p]; })) {
+            testWord(w, true);
+            return;
+          }
+        }
+        // pass 2: brute-force random words (guaranteed to terminate the search attempt)
+        var alphabet = 'abcdefghijklmnopqrstuvwxyz';
+        for (var t = 0; t < 20000; t++) {
+          var len = 3 + Math.floor(Math.random() * 5);
+          var rw = '';
+          for (var c = 0; c < len; c++) rw += alphabet[Math.floor(Math.random() * 26)];
+          if (added.indexOf(rw) === -1 && positions(rw).every(function (p) { return bits[p]; })) {
+            testWord(rw, true);
+            return;
+          }
+        }
+        out.innerHTML = 'No false positive found yet — only ' + bits.filter(Boolean).length +
+          ' of 32 bits are set, so almost every absent word still hits a 0-bit. ' +
+          '<strong>Add more words</strong> (more 1-bits = more collisions) and try again.';
+      }
+
+      function resetFilter() {
+        clearTimers();
+        bits = new Array(BITS).fill(false);
+        added = [];
+        renderBits();
+        renderWords();
+        out.innerHTML = '<span class="text-secondary">Filter cleared — all 32 bits back to 0.</span>';
+      }
+
+      // -- wire up controls --
+      document.getElementById('bloom-add-btn').addEventListener('click', function () {
+        addWord(document.getElementById('bloom-add-input').value);
+      });
+      document.getElementById('bloom-add-input').addEventListener('keydown', function (e) {
+        if (e.key === 'Enter') addWord(this.value);
+      });
+      document.getElementById('bloom-test-btn').addEventListener('click', function () {
+        testWord(document.getElementById('bloom-test-input').value, false);
+      });
+      document.getElementById('bloom-test-input').addEventListener('keydown', function (e) {
+        if (e.key === 'Enter') testWord(this.value, false);
+      });
+      document.getElementById('bloom-fp-btn').addEventListener('click', findFalsePositive);
+      document.getElementById('bloom-reset-btn').addEventListener('click', resetFilter);
+
+      // quick-add suggestion chips
+      var suggestBox = document.getElementById('bloom-suggest');
+      ['error', 'timeout', 'nginx', 'OutOfMemoryError'].forEach(function (w) {
+        var chip = document.createElement('button');
+        chip.type = 'button';
+        chip.className = 'chip clickable';
+        chip.style.minHeight = '44px';
+        chip.textContent = w;
+        chip.setAttribute('aria-label', 'Add the word ' + w + ' to the Bloom filter');
+        chip.addEventListener('click', function () { addWord(w); });
+        suggestBox.appendChild(chip);
+      });
+
+      renderBits();
+      return { addWord: addWord, testWord: testWord };
+    })();
+
+    // --- Section E: Animated 100-chunk Bloom skipping demo ---
+    // Scenario numbers from the chapter spec: 82 skipped, 18 fetched
+    // (15 true matches + 3 false positives); 5 MB avg chunk.
+    // Source: https://grafana.com/docs/loki/latest/operations/bloom-filters/
+    var CHUNK_SKIP = (function () {
+      var gridEl = document.getElementById('chunk-grid');
+      if (!gridEl) return null;
+
+      var TOTAL = 100;
+      var FETCHED = [3, 7, 12, 18, 24, 29, 33, 41, 47, 52, 58, 61, 66, 72, 77, 83, 88, 95]; // 18 chunks the bloom says "maybe"
+      var FALSE_POS = [12, 52, 88]; // 3 of those 18 contain no actual match
+      var MATCHES = FETCHED.filter(function (i) { return FALSE_POS.indexOf(i) === -1; }); // 15 true matches
+
+      var cells = [];
+      for (var i = 0; i < TOTAL; i++) {
+        var c = document.createElement('div');
+        c.className = 'chunk';
+        gridEl.appendChild(c);
+        cells.push(c);
+      }
+
+      var stats = document.getElementById('skip-stats');
+      var btnWithout = document.getElementById('skip-without-btn');
+      var btnWith = document.getElementById('skip-with-btn');
+      var timers = [];
+      function later(fn, ms) {
+        if (S.reducedMotion()) { fn(); return; }
+        timers.push(setTimeout(fn, ms));
+      }
+      function clearTimers() { timers.forEach(clearTimeout); timers = []; }
+      function setBusy(b) { btnWithout.disabled = b; btnWith.disabled = b; }
+
+      function reset() {
+        clearTimers();
+        setBusy(false);
+        cells.forEach(function (c) {
+          c.className = 'chunk';
+          c.textContent = '';
+        });
+        stats.innerHTML = '<span class="text-secondary">Pick a mode above to run the query.</span>';
+      }
+
+      function markResults() {
+        MATCHES.forEach(function (i) { cells[i].classList.add('match'); cells[i].textContent = '✓'; });
+      }
+
+      function runWithout() {
+        reset();
+        setBusy(true);
+        stats.innerHTML = 'Query: <code>{app="nginx"} |= "OutOfMemoryError"</code> — no Bloom filters: <strong>every chunk must be fetched, decompressed and scanned.</strong>';
+        cells.forEach(function (c, i) {
+          later(function () { c.classList.add('fetched'); }, i * 14);
+        });
+        later(function () {
+          markResults();
+          stats.innerHTML =
+            '<strong>Without Bloom filters:</strong> 100 chunks fetched · 100 × 5 MB = ' +
+            '<strong style="color:var(--accent-orange)">500 MB downloaded</strong> · ~8.0 s · ' +
+            '15 chunks actually contained “OutOfMemoryError”. 85 chunks were fetched for nothing.';
+          setBusy(false);
+        }, TOTAL * 14 + 400);
+      }
+
+      function runWith() {
+        reset();
+        setBusy(true);
+        stats.innerHTML = 'Phase 1 — the querier asks the <strong style="color:var(--accent-blue)">Bloom Gateway</strong>: “could each chunk contain <code>OutOfMemoryError</code>?”';
+        // phase 1: gateway check sweeps over all chunks
+        cells.forEach(function (c, i) {
+          later(function () { c.classList.add('checking'); }, i * 7);
+        });
+        // phase 2: 82 chunks come back "definitely not" -> skipped
+        later(function () {
+          stats.innerHTML = 'Phase 2 — Bloom blocks answer <strong>“definitely not”</strong> for 82 chunks. Skipped with 100% certainty — Bloom filters never produce false negatives.';
+          var skipDelay = 0;
+          cells.forEach(function (c, i) {
+            if (FETCHED.indexOf(i) === -1) {
+              later(function () { c.classList.remove('checking'); c.classList.add('skipped'); }, skipDelay);
+              skipDelay += 9;
+            }
+          });
+        }, TOTAL * 7 + 350);
+        // phase 3: fetch the surviving 18
+        later(function () {
+          stats.innerHTML = 'Phase 3 — only the 18 “maybe” chunks are fetched and scanned.';
+          FETCHED.forEach(function (i, k) {
+            later(function () { cells[i].classList.remove('checking'); cells[i].classList.add('fetched'); }, k * 60);
+          });
+        }, TOTAL * 7 + 1300);
+        // phase 4: results
+        later(function () {
+          markResults();
+          FALSE_POS.forEach(function (i) {
+            cells[i].classList.remove('fetched');
+            cells[i].classList.add('fp');
+            cells[i].textContent = '✗';
+          });
+          stats.innerHTML =
+            '<strong>With Bloom filters:</strong> 18 chunks fetched (15 true matches ✓ + 3 false positives ✗) · ' +
+            '18 × 5 MB = <strong style="color:var(--accent-green)">90 MB downloaded</strong> · ~1.4 s. ' +
+            'Same 15 matches found — with 18 fetches instead of 100. The 3 false positives wasted a little bandwidth, never correctness.';
+          setBusy(false);
+        }, TOTAL * 7 + 1300 + 18 * 60 + 500);
+      }
+
+      btnWithout.addEventListener('click', runWithout);
+      btnWith.addEventListener('click', runWith);
+      document.getElementById('skip-reset-btn').addEventListener('click', reset);
+
+      // pause/stop when scrolled away mid-run
+      S.onVisible(document.getElementById('skip-demo'), {
+        enter: function () { /* user-triggered demo; nothing auto-starts */ },
+        exit: function () { if (timers.length) reset(); },
+        threshold: 0.1
+      });
+      return { run: runWith };
+    })();
+
+    // --- Section F: Bloom Planner / Builder / Gateway architecture (D3 + flow dots) ---
+    // Components and responsibilities per:
+    // https://grafana.com/docs/loki/latest/operations/bloom-filters/
+    // Bloom Compactor (3.0) replaced by Planner + Builder in 3.3:
+    // https://grafana.com/docs/loki/latest/release-notes/v3-3/
+    var BLOOM_ARCH = (function () {
+      var host = document.getElementById('arch-svg-host');
+      if (!host || !window.d3) return null;
+      var d3 = window.d3;
+      var HEX_R = 52;
+
+      var svg = d3.select(host).append('svg')
+        .attr('viewBox', '0 0 880 390')
+        .attr('role', 'img')
+        .attr('aria-label', 'Bloom filter architecture in Loki 3.3 and later. Build path: the Bloom Planner sends build tasks to Bloom Builders, which fetch chunks from object storage, build bloom filters, and upload bloom blocks back to object storage. Query path: the Querier asks the Bloom Gateway whether a chunk could contain a value; the gateway reads bloom blocks and answers definitely-not or maybe.')
+        .style('min-width', '720px');
+
+      // arrowhead markers, one per accent color
+      var defs = svg.append('defs');
+      [['arr-green', C.green], ['arr-blue', C.blue], ['arr-orange', C.orange]].forEach(function (m) {
+        defs.append('marker')
+          .attr('id', m[0]).attr('viewBox', '0 0 10 10')
+          .attr('refX', 9).attr('refY', 5)
+          .attr('markerWidth', 7).attr('markerHeight', 7)
+          .attr('orient', 'auto-start-reverse')
+          .append('path').attr('d', 'M0,0L10,5L0,10Z').attr('fill', m[1]);
+      });
+
+      var COMPS = [
+        { id: 'planner', label: 'BLOOM', sub: 'PLANNER', cx: 120, cy: 95, shape: 'hex', cls: 'hex-3x',
+          desc: '<strong>Bloom Planner</strong> (singleton, 3.3+) — periodically decides which series/chunks need Bloom filters built or refreshed, splits the work into tasks, and distributes them to Bloom Builders over a task queue. Replaced half of the deprecated 3.0 Bloom Compactor.' },
+        { id: 'builder', label: 'BLOOM', sub: 'BUILDER', cx: 120, cy: 290, shape: 'hex', cls: 'hex-3x',
+          desc: '<strong>Bloom Builder</strong> (horizontally scalable, 3.3+) — pulls tasks from the Planner, fetches the referenced chunks from object storage, builds Bloom filters for each series/chunk, and uploads the resulting bloom blocks back to object storage. In 3.3+ it indexes STRUCTURED-METADATA values (trace IDs, span IDs…) rather than free-text tokens.' },
+        { id: 'storage', label: 'OBJECT STORAGE', sub: 'chunks + bloom blocks', cx: 445, cy: 192, shape: 'rect',
+          desc: '<strong>Object storage</strong> (S3/GCS/…) — holds the log chunks themselves AND the bloom blocks + bloom metas built from them. Both the build path and the query path meet here.' },
+        { id: 'gateway', label: 'BLOOM', sub: 'GATEWAY', cx: 695, cy: 95, shape: 'hex', cls: 'hex-read',
+          desc: '<strong>Bloom Gateway</strong> — serves the query path. Queriers ask: “does chunk X contain value Y?” The gateway looks up the pre-built bloom block and answers “definitely not” or “maybe yes”. Every “definitely not” is a chunk the querier never downloads.' },
+        { id: 'querier', label: 'QUERIER', sub: 'asks before fetching', cx: 695, cy: 290, shape: 'hex', cls: 'hex-read',
+          desc: '<strong>Querier</strong> — before fetching chunks for a filter query, it sends the chunk list + search value to the Bloom Gateway and drops every chunk that comes back “definitely not”, then fetches only the survivors from object storage.' }
+      ];
+
+      // flows: [path d, color, marker, label, labelX, labelY, durMs]
+      var FLOWS = [
+        { d: 'M120,150 L120,235', color: C.green, marker: 'arr-green', label: 'build tasks', lx: 132, ly: 196, dur: 1700 },
+        { d: 'M363,215 C290,240 225,260 178,275', color: C.orange, marker: 'arr-orange', label: 'fetch chunks', lx: 230, ly: 238, dur: 2100 },
+        { d: 'M175,300 C270,318 340,260 366,228', color: C.green, marker: 'arr-green', label: 'upload bloom blocks', lx: 218, ly: 330, dur: 2100 },
+        { d: 'M683,238 L683,150', color: C.blue, marker: 'arr-blue', label: '“chunk X contains Y?”', lx: 540, ly: 200, dur: 1500 },
+        { d: 'M709,150 L709,238', color: C.blue, marker: 'arr-blue', label: 'definitely-not / maybe', lx: 722, ly: 200, dur: 1500 },
+        { d: 'M527,165 C580,145 610,128 640,110', color: C.blue, marker: 'arr-blue', label: 'read bloom blocks', lx: 520, ly: 128, dur: 1900 },
+        { d: 'M645,310 C580,330 540,260 528,232', color: C.orange, marker: 'arr-orange', label: 'fetch only surviving chunks', lx: 535, ly: 345, dur: 2300 }
+      ];
+
+      // draw flow paths first (under components)
+      var flowNodes = [];
+      FLOWS.forEach(function (f) {
+        var p = svg.append('path')
+          .attr('class', 'arch-path')
+          .attr('d', f.d)
+          .attr('stroke', f.color)
+          .attr('marker-end', 'url(#' + f.marker + ')');
+        svg.append('text').attr('class', 'arch-flow-label')
+          .attr('x', f.lx).attr('y', f.ly).text(f.label);
+        flowNodes.push({ node: p.node(), len: p.node().getTotalLength(), color: f.color, dur: f.dur, offset: Math.random() });
+      });
+
+      // components
+      var explain = document.getElementById('arch-explain');
+      COMPS.forEach(function (comp) {
+        var g = svg.append('g')
+          .attr('class', 'arch-comp')
+          .attr('tabindex', 0)
+          .attr('role', 'button')
+          .attr('aria-label', comp.label + ' ' + comp.sub);
+        if (comp.shape === 'hex') {
+          g.append('path')
+            .attr('class', 'hex-tile ' + comp.cls)
+            .attr('d', S.hexPath(comp.cx, comp.cy, HEX_R));
+          g.append('text').attr('class', 'hex-label-svg')
+            .attr('x', comp.cx).attr('y', comp.cy - 2).text(comp.label);
+          g.append('text').attr('class', 'hex-label-svg')
+            .attr('x', comp.cx).attr('y', comp.cy + 13).text(comp.sub);
+        } else {
+          g.append('rect').attr('class', 'arch-rect')
+            .attr('x', comp.cx - 82).attr('y', comp.cy - 44)
+            .attr('width', 164).attr('height', 88).attr('rx', 10);
+          g.append('text').attr('class', 'hex-label-svg')
+            .attr('x', comp.cx).attr('y', comp.cy - 4).text(comp.label);
+          g.append('text').attr('class', 'hex-sublabel-svg')
+            .attr('x', comp.cx).attr('y', comp.cy + 14).text(comp.sub);
+        }
+        function show() { explain.innerHTML = comp.desc; }
+        g.on('click', show).on('keydown', function (ev) {
+          if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); show(); }
+        });
+      });
+
+      // era tags so color is not the only differentiator
+      svg.append('text').attr('class', 'arch-flow-label').attr('x', 60, 1).attr('y', 372)
+        .attr('fill', C.green).text('green = build path (background)');
+      svg.append('text').attr('class', 'arch-flow-label').attr('x', 300).attr('y', 372)
+        .attr('fill', C.blue).text('blue = query path (read time)');
+      svg.append('text').attr('class', 'arch-flow-label').attr('x', 520).attr('y', 372)
+        .attr('fill', C.orange).text('orange = chunk data movement');
+
+      // animated comet dots cycling along each flow (rafLoop, viewport-gated)
+      var dots = flowNodes.map(function (f) {
+        return svg.append('circle').attr('r', 4).attr('class', 'flow-dot')
+          .attr('fill', f.color)
+          .style('filter', 'drop-shadow(0 0 5px ' + f.color + ')')
+          .attr('opacity', 0).node();
+      });
+      var t = 0;
+      var loop = S.rafLoop(function (dt) {
+        t += dt;
+        flowNodes.forEach(function (f, i) {
+          var prog = ((t / f.dur) + f.offset) % 1;
+          var pt = f.node.getPointAtLength(prog * f.len);
+          dots[i].setAttribute('cx', pt.x);
+          dots[i].setAttribute('cy', pt.y);
+          dots[i].setAttribute('opacity', '1');
+        });
+      });
+
+      S.onVisible(document.getElementById('arch-viz'), {
+        enter: function () { if (!S.reducedMotion()) loop.start(); },
+        exit: function () {
+          loop.stop();
+          dots.forEach(function (d) { d.setAttribute('opacity', '0'); });
+        },
+        threshold: 0.2
+      });
+      return { loop: loop };
+    })();
+
+    // keep linter-style references alive (sections are self-registering)
+    void TOOLTIPS; void SM_ANATOMY; void CARDINALITY_CALC;
+    void OTLP_PIPELINE; void BLOOM_DEMO; void CHUNK_SKIP; void BLOOM_ARCH;
+  });
+  </script>
+</body>
+</html>

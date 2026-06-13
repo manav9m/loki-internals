@@ -1,0 +1,1567 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Ch 5: Why BoltDB Wasn't Enough — Loki, Inside Out</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="./styles.css">
+  <!-- CDN libs used on THIS page only: D3 (P1/P3 diagrams), Chart.js (P1/P3/P5 charts),
+       Anime.js (P2 shard stagger), Popper+Tippy (tooltips) -->
+  <style>
+    /* ---------- Chapter 5 specific styles ---------- */
+    .problem-card {
+      border: 1px solid var(--border);
+      border-top: 3px solid var(--accent-purple);
+      border-radius: var(--radius);
+      background: var(--surface);
+      padding: 1.6rem 1.4rem 1.4rem;
+      margin: 2.6rem 0;
+    }
+    .problem-num {
+      display: inline-block;
+      font-family: var(--font-mono);
+      font-size: 0.72rem;
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+      color: var(--accent-purple);
+      border: 1px solid var(--accent-purple);
+      border-radius: 999px;
+      padding: 0.2rem 0.8rem;
+    }
+    .problem-card h2 { margin-top: 0.6rem; }
+    .problem-card .viz { background: var(--bg); }
+
+    .ctrl-block { display: flex; flex-direction: column; gap: 0.2rem; min-width: 200px; }
+    .ctrl-block .ctrl-row { display: flex; align-items: center; gap: 0.6rem; }
+    .ctrl-block output {
+      font-family: var(--font-mono);
+      font-size: 0.82rem;
+      color: var(--accent-orange);
+      min-width: 4.5em;
+    }
+    .ctrl-block label {
+      font-family: var(--font-display);
+      font-weight: 600;
+      font-size: 0.72rem;
+      text-transform: uppercase;
+      letter-spacing: 0.07em;
+      color: var(--text-secondary);
+    }
+
+    .stat-chips { display: flex; flex-wrap: wrap; gap: 0.4rem; margin: 0.7rem 0 0.2rem; }
+    .stat-chips .chip b { color: var(--accent-orange); margin-left: 0.35em; font-weight: 500; }
+
+    /* Problem 2: shard grid */
+    .p2-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(62px, 1fr));
+      gap: 6px;
+      margin-top: 0.9rem;
+    }
+    .p2-cell {
+      position: relative;
+      height: 76px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      background: var(--surface-raised);
+      overflow: hidden;
+      font-family: var(--font-mono);
+      font-size: 0.62rem;
+      color: var(--text-secondary);
+    }
+    .p2-cell .fill {
+      position: absolute; left: 0; right: 0; bottom: 0;
+      height: 0;
+      background: rgba(249, 115, 22, 0.55);
+      transition: height 0.45s ease;
+    }
+    .p2-cell .meta { position: absolute; top: 5px; left: 6px; right: 4px; line-height: 1.35; z-index: 1; }
+    .p2-cell .tag  { position: absolute; bottom: 4px; left: 6px; z-index: 1; font-size: 0.6rem; color: var(--accent-orange); }
+    .p2-cell.wasted { border-style: dashed; }
+    .p2-cell.wasted .meta, .p2-cell.wasted .tag { color: var(--text-muted); }
+    .p2-cell.oom { border-color: var(--error); }
+    .p2-cell.oom .fill { background: rgba(248, 113, 113, 0.5); }
+    .p2-cell.oom .tag { color: var(--error); font-weight: 500; }
+
+    /* Chart.js containment — REQUIRED with maintainAspectRatio:false.
+       Without a fixed-height positioned wrapper, Chart.js's ResizeObserver and the
+       auto-height parent feed each other and the canvas grows without bound. */
+    .chart-box { position: relative; width: 100%; height: 280px; }
+    .chart-box > canvas { max-height: 100%; }
+    @media (max-width: 767px) { .chart-box { height: 220px; } }
+
+    /* Problem 4: canvas + counters */
+    #p4-canvas { display: block; border-radius: var(--radius-sm); max-width: 100%; }
+
+    /* TSDB teaser reveal */
+    .tsdb-teaser { margin-top: 1.1rem; }
+    .teaser-btn {
+      border-color: var(--accent-green);
+      color: var(--accent-green);
+      background: transparent;
+    }
+    .teaser-btn:hover { border-color: var(--accent-green); background: rgba(52, 211, 153, 0.08); }
+    .teaser-btn[aria-expanded="true"] { background: rgba(52, 211, 153, 0.12); }
+    .tsdb-teaser .callout { margin: 0.8rem 0 0; }
+
+    .legend-row { display: flex; flex-wrap: wrap; gap: 0.4rem; margin: 1rem 0; }
+
+    @media (max-width: 860px) {
+      .problem-card { padding: 1.2rem 1rem 1rem; }
+    }
+  </style>
+</head>
+<body data-chapter="5">
+  <div id="site-nav"></div>
+  <main class="container">
+    <div class="page-nav" data-page-nav></div>
+
+    <header class="chapter-header">
+      <p class="chapter-kicker">Chapter 5 of 10</p>
+      <h1>Why BoltDB Wasn't Enough</h1>
+      <p class="lead">
+        In Chapter 4 you watched BoltDB Shipper work: every ingester writing its own little
+        B-tree index file, shipping it to object storage every ~1 minute, a compactor stitching
+        the pieces back together. It worked — Loki ran on it for years. But at scale, five specific
+        cracks opened up. This chapter is a gallery of those five problems. Watch each one happen,
+        count its cost, then peek at the one-line hint of how TSDB fixes it.
+      </p>
+      <div class="legend-row" aria-label="Color legend used on this page">
+        <span class="chip purple">purple = Loki 2.x / BoltDB era (the problems)</span>
+        <span class="chip green">green = Loki 3.x / TSDB era (the teasers)</span>
+        <span class="chip orange">orange = data in motion</span>
+        <span class="chip blue">blue = query path</span>
+      </div>
+    </header>
+
+    <div class="callout era2 reveal">
+      <div class="callout-title">Where we left off</div>
+      <p class="mb-0 mt-0">
+        BoltDB Shipper's whole design is "many small per-ingester index files in S3, merged later."
+        Every problem in this gallery is a direct consequence of that one design decision.
+        Keep it in mind as you scroll — you'll see the same root cause wearing five costumes.
+      </p>
+    </div>
+
+    <!-- ============================================================
+         PROBLEM 1 — INDEX FRAGMENTATION
+         ============================================================ -->
+    <section class="section problem-card reveal" id="problem-1" aria-labelledby="p1-title">
+      <span class="problem-num">Problem 1</span>
+      <h2 id="p1-title">The Index Fragmentation Problem</h2>
+      <p>
+        Each ingester writes <em>its own</em> BoltDB file per 24-hour period (the index period
+        <strong>must</strong> be 24h with BoltDB Shipper). Files in S3 therefore grow as
+        <span class="era-2x">ingesters &times; days</span>. The compactor must repeatedly download
+        them <em>all</em>, merge, and re-upload — and a freshly started querier must sync every
+        relevant index file before it can answer its first query. Drag the sliders, then press the
+        buttons to watch each actor pay the price.
+      </p>
+      <span class="badge-source" data-tippy-content="BoltDB Shipper docs: ingesters ship locally-built index files to object storage on a ~1 minute sync interval; index period must be 24h; the compactor merges per-ingester files into one per day; queriers sync index files locally to serve queries.">source: grafana.com/docs/loki — operations/storage/boltdb-shipper</span>
+
+      <div class="viz">
+        <div class="viz-controls">
+          <div class="ctrl-block">
+            <label for="p1-ingesters">Ingesters</label>
+            <div class="ctrl-row">
+              <input type="range" id="p1-ingesters" min="1" max="10" step="1" value="3" aria-label="Number of ingesters">
+              <output id="p1-ingesters-out" for="p1-ingesters">3</output>
+            </div>
+          </div>
+          <div class="ctrl-block">
+            <label for="p1-days">Days elapsed</label>
+            <div class="ctrl-row">
+              <input type="range" id="p1-days" min="1" max="30" step="1" value="10" aria-label="Days elapsed">
+              <output id="p1-days-out" for="p1-days">10</output>
+            </div>
+          </div>
+        </div>
+        <div class="viz-controls">
+          <button class="btn btn-primary" id="p1-play" aria-label="Animate 30 days of index file accumulation">&#9654; Play 30 days</button>
+          <button class="btn" id="p1-compact" aria-label="Run the compactor: download all files, merge, re-upload">Run compactor</button>
+          <button class="btn" id="p1-querier" aria-label="Start a new querier and watch it sync all index files">Start new querier</button>
+          <button class="btn btn-ghost" id="p1-reset" aria-label="Reset the fragmentation animation">Reset</button>
+        </div>
+        <svg id="p1-svg" viewBox="0 0 800 340" role="img"
+             aria-label="Animated diagram: ingester hexagons write index files into an S3 bucket, files multiply as ingesters times days, then a compactor downloads all of them to merge, and a new querier downloads them all before its first query."></svg>
+        <div class="explain-panel" id="p1-stats" aria-live="polite"></div>
+        <p class="viz-caption">
+          File icons are capped on screen (the counter is always exact). Assumed ~4&nbsp;MB per
+          per-ingester daily file — illustrative, real sizes vary with stream count.
+        </p>
+      </div>
+
+      <div class="viz">
+        <div class="chart-box"><canvas id="p1-chart" role="img"
+                aria-label="Line chart of index files in S3 over 90 days: before compaction the count grows as ingesters times days; after compaction it is one file per day, which still reaches 365 files after a year."></canvas></div>
+        <p class="viz-caption">
+          Even with a <em>perfect</em> compactor, 1 file/day &times; 1 year of retention = 365 index
+          files a querier must at minimum know about. The purple line tracks your ingester slider above.
+        </p>
+      </div>
+
+      <div class="callout warn">
+        <div class="callout-title">The real-world cost</div>
+        <p class="mt-0 mb-0">
+          With 10 ingesters and 90 days retention, before compaction runs you can have
+          <strong>900 index files in S3</strong>. The compactor has to list, download, merge and
+          re-upload all of them — over and over. That is storage-API cost ($$$: every LIST/GET is
+          billed), startup latency for every new querier, and operational fragility: if the
+          compactor falls behind, the file count — and every query's fan-out — keeps climbing.
+        </p>
+      </div>
+
+      <div class="tsdb-teaser">
+        <button class="btn teaser-btn" aria-expanded="false" aria-controls="teaser-1">Reveal: TSDB solves this by&hellip;</button>
+        <div class="callout era3 hidden" id="teaser-1">
+          <div class="callout-title">TSDB solves this by&hellip;</div>
+          <p class="mt-0 mb-0">
+            &hellip;building compact, multi-tenant index <em>blocks</em> that compact down to a handful
+            of files — about <strong>75% smaller</strong> than the equivalent BoltDB index
+            <span class="badge-source" data-tippy-content="Grafana blog, December 2022 — 'Grafana Loki 2.7 release': TSDB index reduced index size by ~75% compared to BoltDB.">source: grafana.com/blog — Loki 2.7 release (Dec 2022)</span>
+            — so there is far less for compactors and queriers to shuffle.
+            <a href="./ch6-tsdb-internals.html">See how in Chapter 6 &rarr;</a>
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================================================
+         PROBLEM 2 — STATIC QUERY SHARDING
+         ============================================================ -->
+    <section class="section problem-card reveal" id="problem-2" aria-labelledby="p2-title">
+      <span class="problem-num">Problem 2</span>
+      <h2 id="p2-title">The Static Sharding Problem</h2>
+      <p>
+        In the BoltDB era, query sharding was pinned to a <em>fixed power of two</em> chosen in the
+        schema config (<code>row_shards</code>, default <strong>16</strong>) — decided once, at
+        config time, for <em>every</em> query forever after. The simulator below is honest about
+        that: move the time-range slider all you want, the shard count never adapts. A 5-minute
+        query is shredded into 16 pieces; a 7-day monster also gets&hellip; 16 pieces.
+      </p>
+      <span class="badge-source" data-tippy-content="row_shards (default 16) is set per schema period in the period_config; in the BoltDB era query sharding used this fixed factor for all queries. TSDB later made sharding dynamic per query.">source: grafana.com/docs/loki — configure (period_config.row_shards) &amp; operations/storage/tsdb</span>
+
+      <div class="viz">
+        <div class="viz-controls">
+          <div class="ctrl-block">
+            <label for="p2-shards">query shards (row_shards — fixed in config)</label>
+            <div class="ctrl-row">
+              <input type="range" id="p2-shards" min="0" max="4" step="1" value="2" aria-label="Configured shard count, a fixed power of two">
+              <output id="p2-shards-out" for="p2-shards">16</output>
+            </div>
+          </div>
+          <div class="ctrl-block">
+            <label for="p2-range">Query time range</label>
+            <div class="ctrl-row">
+              <input type="range" id="p2-range" min="0" max="4" step="1" value="0" aria-label="Query time range: 5 minutes to 7 days">
+              <output id="p2-range-out" for="p2-range">5 minutes</output>
+            </div>
+          </div>
+          <button class="btn btn-primary" id="p2-run" aria-label="Run the sharding simulation">&#9654; Run query</button>
+        </div>
+        <p class="mono mb-0" id="p2-queryline" style="font-size:0.85rem;" aria-live="polite"></p>
+        <div class="p2-grid" id="p2-grid" role="img" aria-label="Grid of query shards. Empty shards are drawn dashed and labelled empty; overloaded shards are drawn red and labelled OOM risk."></div>
+        <div class="explain-panel" id="p2-stats" aria-live="polite"></div>
+        <p class="viz-caption">
+          Worked example: cluster ingesting ~100&nbsp;GB/day for this tenant; a querier comfortably
+          scans ~8&nbsp;GB per shard before memory pressure (illustrative thresholds). Streams are
+          hashed to shards, so tiny queries leave most shards empty.
+        </p>
+      </div>
+
+      <div class="callout warn">
+        <div class="callout-title">The real-world cost</div>
+        <p class="mt-0 mb-0">
+          You configured shards for your <em>biggest</em> queries. Now every query — even a 5-minute
+          peek at one app — pays the full overhead of N-way parallelism: N sub-queries scheduled,
+          N index lookups, N result merges, mostly over nothing. And when a query is truly huge,
+          N might still be too small: each shard drags gigabytes of chunks into one querier's
+          memory, and the process OOMs. One number, wrong in both directions.
+        </p>
+      </div>
+
+      <div class="tsdb-teaser">
+        <button class="btn teaser-btn" aria-expanded="false" aria-controls="teaser-2">Reveal: TSDB solves this by&hellip;</button>
+        <div class="callout era3 hidden" id="teaser-2">
+          <div class="callout-title">TSDB solves this by&hellip;</div>
+          <p class="mt-0 mb-0">
+            &hellip;storing chunk sizes and line counts <em>inside the index</em>, so the Query Frontend
+            can read those stats (without touching a single chunk) and pick a shard count
+            per query — 1 shard for the tiny ones, hundreds for the monsters.
+            <span class="badge-source" data-tippy-content="TSDB operations docs: 'TSDB index stores metadata about chunk sizes and number of lines, allowing the query frontend to dynamically determine how many shards to use per query.'">source: grafana.com/docs/loki — operations/storage/tsdb</span>
+            <a href="./ch6-tsdb-internals.html">Chapter 6 shows the mechanism &rarr;</a>
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================================================
+         PROBLEM 3 — MULTI-LABEL AND QUERIES
+         ============================================================ -->
+    <section class="section problem-card reveal" id="problem-3" aria-labelledby="p3-title">
+      <span class="problem-num">Problem 3</span>
+      <h2 id="p3-title">The Multi-Label AND Query Bottleneck</h2>
+      <p>
+        Run <code>{app="nginx", env="prod", region="us-east"}</code>. BoltDB has no notion of
+        "intersect these three conditions cheaply" — it must scan the B-tree <em>separately for each
+        label</em>, haul three full result sets into memory, and intersect them there. Watch the
+        five steps on the left; on the right, a deliberately-vague preview of how TSDB handles the
+        same query (full story next chapter).
+      </p>
+
+      <div class="grid-2">
+        <div class="viz">
+          <p class="label mt-0">BoltDB — Loki 2.x</p>
+          <svg id="p3-svg-bolt" viewBox="0 0 430 372" role="img"
+               aria-label="Step-by-step animation of BoltDB answering a three-label query: three separate full B-tree scans produce result sets A of 1000, B of 800 and C of 400 chunk refs; they are intersected in memory down to 250 refs; then all 250 chunks are fetched from S3."></svg>
+          <div class="viz-controls">
+            <button class="btn" id="p3-step" aria-label="Advance the BoltDB animation by one step">Next step</button>
+            <button class="btn btn-ghost" id="p3-replay" aria-label="Replay the BoltDB animation from the start">&#8635; Replay</button>
+          </div>
+          <div class="explain-panel" id="p3-explain" aria-live="polite"></div>
+        </div>
+        <div class="viz">
+          <p class="label mt-0">TSDB — Loki 3.x (preview)</p>
+          <svg id="p3-svg-tsdb" viewBox="0 0 430 372" role="img"
+               aria-label="Preview of TSDB answering the same query: three pre-sorted posting lists are merged in a single streaming pass; the common entries 7, 19 and 42 zip directly into the result."></svg>
+          <div class="viz-controls">
+            <button class="btn btn-ghost" id="p3-replay-tsdb" aria-label="Replay the TSDB preview animation">&#8635; Replay</button>
+          </div>
+          <div class="explain-panel">
+            Postings are <em>pre-sorted</em>, so intersecting them is one streaming zipper pass —
+            no full scans, no giant in-memory sets. That's the whole teaser; Chapter 6 opens the hood.
+          </div>
+        </div>
+      </div>
+
+      <div class="viz">
+        <div class="viz-controls">
+          <div class="ctrl-block">
+            <label for="p3-labels">Labels in the query (k)</label>
+            <div class="ctrl-row">
+              <input type="range" id="p3-labels" min="1" max="6" step="1" value="3" aria-label="Number of label matchers in the query">
+              <output id="p3-labels-out" for="p3-labels">3</output>
+            </div>
+          </div>
+        </div>
+        <div class="chart-box"><canvas id="p3-chart" role="img"
+                aria-label="Logarithmic chart of relative query work versus number of labels: BoltDB's worst case grows exponentially as n to the power k, while a sorted-merge approach grows roughly linearly."></canvas></div>
+        <p class="viz-caption">
+          Relative work units, log scale. BoltDB: k full scans + pairwise in-memory intersection —
+          <span class="era-2x">O(n<sup>k</sup>) worst case</span>. Sorted posting lists:
+          <span class="era-3x">~O(n&middot;k)</span>. Drag the slider to grow the query.
+        </p>
+      </div>
+
+      <div class="callout warn">
+        <div class="callout-title">The real-world cost</div>
+        <p class="mt-0 mb-0">
+          For small clusters with few labels this is fine — three quick scans, a small merge, done.
+          At scale — 50 ingesters, millions of series, users writing 5-label queries — those "quick
+          scans" become full sweeps over giant B-trees, the in-memory merge balloons, and label
+          intersection becomes <em>the</em> query-latency bottleneck. And after all that work,
+          step 5 still has to fetch every surviving chunk from S3.
+        </p>
+      </div>
+
+      <div class="tsdb-teaser">
+        <button class="btn teaser-btn" aria-expanded="false" aria-controls="teaser-3">Reveal: TSDB solves this by&hellip;</button>
+        <div class="callout era3 hidden" id="teaser-3">
+          <div class="callout-title">TSDB solves this by&hellip;</div>
+          <p class="mt-0 mb-0">
+            &hellip;keeping a <em>pre-sorted posting list</em> for every <code>label=value</code> pair
+            (a design inherited from Prometheus's TSDB), so a k-label AND is one lazy streaming
+            merge instead of k full scans plus a set intersection.
+            <a href="./ch6-tsdb-internals.html">Posting lists get their own section in Chapter 6 &rarr;</a>
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================================================
+         PROBLEM 4 — NO CHUNK SKIPPING FOR CONTENT FILTERS
+         ============================================================ -->
+    <section class="section problem-card reveal" id="problem-4" aria-labelledby="p4-title">
+      <span class="problem-num">Problem 4</span>
+      <h2 id="p4-title">No Chunk Skipping for Content Filters</h2>
+      <p>
+        Now the query is <code>{app="nginx"} |= "error"</code> against 1,000 chunks. The index only
+        knows <em>labels</em> — it has no idea which chunks contain the string
+        <code>"error"</code>. So all 1,000 chunk refs come back, all 1,000 chunks are fetched from
+        S3, decompressed, and scanned line by line. Only 20 actually match. Watch the other 980
+        turn grey — each grey square is a paid S3 GET, CPU spent decompressing, and time the user
+        spent waiting, for nothing.
+      </p>
+
+      <div class="viz">
+        <div class="viz-controls">
+          <button class="btn btn-primary" id="p4-run" aria-label="Run the content filter query animation">&#9654; Run query</button>
+          <button class="btn btn-ghost" id="p4-reset" aria-label="Reset the chunk grid">Reset</button>
+        </div>
+        <canvas id="p4-canvas" role="img"
+                aria-label="Animated grid of 1000 chunk squares. All light up orange as they are fetched from S3, then a scanning wave turns them grey one by one as no match is found; only 20 squares stay orange as true matches."></canvas>
+        <div class="stat-chips" aria-live="polite">
+          <span class="chip purple">index refs <b id="p4-refs">1,000</b></span>
+          <span class="chip orange">fetched from S3 <b id="p4-fetched">0</b></span>
+          <span class="chip">decompressed + scanned <b id="p4-scanned">0</b></span>
+          <span class="chip green">matched "error" <b id="p4-matched">0</b></span>
+          <span class="chip">wasted <b id="p4-wasted">0</b></span>
+        </div>
+        <div class="explain-panel" id="p4-status" aria-live="polite"></div>
+        <p class="viz-caption" id="p4-cap-note">
+          Counters always describe the full 1,000 chunks.
+        </p>
+      </div>
+
+      <div class="callout warn">
+        <div class="callout-title">The real-world cost</div>
+        <p class="mt-0 mb-0">
+          There is no way for BoltDB to know which chunks contain "error" without reading them.
+          98% of the work in this query — the fetch, the decompress, the scan — produced zero
+          results. For large deployments with high query rates, this <em>brute-force fetch</em> on
+          content queries is the #1 source of both object-storage cost and query latency.
+        </p>
+      </div>
+
+      <div class="tsdb-teaser">
+        <button class="btn teaser-btn" aria-expanded="false" aria-controls="teaser-4">Reveal: TSDB solves this by&hellip;</button>
+        <div class="callout era3 hidden" id="teaser-4">
+          <div class="callout-title">The TSDB era solves this by&hellip;</div>
+          <p class="mt-0 mb-0">
+            &hellip;pairing the new index with <strong>bloom filters</strong> (Loki 3.x): a tiny
+            probabilistic fingerprint per chunk that lets queriers skip chunks that <em>cannot</em>
+            contain "error" — without downloading them.
+            <span class="badge-source" data-tippy-content="Bloom filters for accelerating string-filter queries are an experimental Loki 3.x feature; since Loki 3.3 blooms are built by the Bloom Planner + Bloom Builder (the Bloom Compactor was removed).">source: grafana.com/docs/loki — operations/bloom-filters</span>
+            <a href="./ch8-new-features.html">Bloom filters star in Chapter 8 &rarr;</a>
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================================================
+         PROBLEM 5 — HIGH-CARDINALITY LABELS
+         ============================================================ -->
+    <section class="section problem-card reveal" id="problem-5" aria-labelledby="p5-title">
+      <span class="problem-num">Problem 5</span>
+      <h2 id="p5-title">High-Cardinality Labels Break the Index</h2>
+      <p>
+        With BoltDB, each unique label value = one B-tree key, and each unique label
+        <em>combination</em> = a whole new stream with its own chunks. Index a label like
+        <code>trace_id</code> and you mint a new stream per request. Drag the slider from 10 unique
+        values to 1,000,000 and watch the index — and the chunk flood — detonate.
+      </p>
+      <p>
+        The classic offenders — tap each one:
+        <button class="chip purple clickable" data-tippy-content="One value per request. A service doing 100 req/s creates ~8.6M unique values per day. Indexing this is instant index death.">request_id</button>
+        <button class="chip purple clickable" data-tippy-content="One value per user. 100K users = 100K streams just for this one label — multiplied by every other label's values.">user_id</button>
+        <button class="chip purple clickable" data-tippy-content="One value per trace. Effectively unbounded — the canonical example in Grafana's own label best-practices guidance.">trace_id</button>
+        <button class="chip purple clickable" data-tippy-content="One value per transaction. Same story: unbounded growth, one stream each, tiny chunks everywhere.">transaction_id</button>
+      </p>
+      <span class="badge-source" data-tippy-content="Grafana's label best-practices docs warn against high-cardinality labels (ids, traces) because every unique label combination creates a new stream and index entry.">source: grafana.com/docs/loki — get-started/labels (cardinality best practices)</span>
+
+      <div class="viz">
+        <div class="viz-controls">
+          <div class="ctrl-block" style="flex: 1; min-width: 240px;">
+            <label for="p5-card">Unique values for this label</label>
+            <div class="ctrl-row">
+              <input type="range" id="p5-card" min="0" max="5" step="1" value="1" aria-label="Number of unique values for the label, from 10 to 1 million">
+              <output id="p5-card-out" for="p5-card">100</output>
+            </div>
+          </div>
+        </div>
+        <div class="chart-box"><canvas id="p5-chart" role="img"
+                aria-label="Logarithmic bar chart of estimated daily index size versus label cardinality: 10 unique values is negligible, while 1 million unique values pushes the index toward gigabytes per day."></canvas></div>
+        <div class="stat-chips" aria-live="polite">
+          <span class="chip purple">B-tree entries / day <b id="p5-entries">—</b></span>
+          <span class="chip purple">est. index growth / day <b id="p5-size">—</b></span>
+          <span class="chip orange">streams created <b id="p5-streams">—</b></span>
+          <span class="chip">min chunks cut / day <b id="p5-chunks">—</b></span>
+        </div>
+        <div class="explain-panel" id="p5-status" aria-live="polite"></div>
+        <p class="viz-caption">
+          Model: ~1.5&nbsp;KB of index entries per active series per day (label keys + chunk refs
+          across the BoltDB schema rows — illustrative; real footprint varies with label lengths
+          and chunk churn). Every stream also flushes at least one chunk per period, even if nearly empty.
+        </p>
+      </div>
+
+      <div class="callout warn">
+        <div class="callout-title">The real-world cost</div>
+        <p class="mt-0 mb-0">
+          1 million trace IDs = 1 million B-tree entries: index files grow into the gigabytes,
+          compaction slows to a crawl, and query performance collapses under the weight of the
+          index itself. And there was <strong>no middle ground</strong>: either you index a label —
+          ruinously expensive at high cardinality — or you don't, and every query that needs it
+          pays linear scan costs over raw log lines instead.
+        </p>
+      </div>
+
+      <div class="tsdb-teaser">
+        <button class="btn teaser-btn" aria-expanded="false" aria-controls="teaser-5">Reveal: TSDB solves this by&hellip;</button>
+        <div class="callout era3 hidden" id="teaser-5">
+          <div class="callout-title">The TSDB era solves this by&hellip;</div>
+          <p class="mt-0 mb-0">
+            &hellip;storing labels as deduplicated symbols with compact posting lists (so the index
+            tolerates far more series), and — the real escape hatch — <strong>structured
+            metadata</strong> in Loki 3.x, which finally gives IDs a home <em>with the log line</em>
+            instead of in the stream index.
+            <a href="./ch6-tsdb-internals.html">Ch 6: the index &rarr;</a> &middot;
+            <a href="./ch8-new-features.html">Ch 8: structured metadata &rarr;</a>
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================================================
+         CLOSING — ONE ROOT CAUSE
+         ============================================================ -->
+    <section class="section reveal" aria-labelledby="closing-title">
+      <h2 id="closing-title">Five Costumes, One Root Cause</h2>
+      <p>
+        Look back across the gallery. Fragmentation, blind static sharding, brute-force label
+        intersection, brute-force content fetches, cardinality blow-ups — every one of them traces
+        back to the same design decision: <em>the index is a pile of opaque per-ingester B-tree
+        files that know nothing about the data they point to</em>. No global view, no statistics,
+        no sorted structure to merge cheaply, no room for anything between "fully indexed" and
+        "not indexed at all".
+      </p>
+      <div class="callout insight">
+        <div class="callout-title">What comes next</div>
+        <p class="mt-0 mb-0">
+          The fix wasn't a patch — it was adopting a different index engine entirely, borrowed from
+          a neighbor that had already solved these exact problems for metrics: Prometheus's TSDB.
+          Chapter 6 takes it apart piece by piece: blocks, symbol tables, posting lists, and the
+          stats that make dynamic sharding possible.
+        </p>
+      </div>
+    </section>
+
+    <div class="page-nav" data-page-nav></div>
+  </main>
+  <div id="site-footer"></div>
+
+  <!-- CDN libraries actually used by this page -->
+  <script src="https://cdn.jsdelivr.net/npm/d3@7/dist/d3.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4/dist/chart.umd.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/animejs/3.2.1/anime.min.js"></script>
+  <script src="https://unpkg.com/@popperjs/core@2/dist/umd/popper.min.js"></script>
+  <script src="https://unpkg.com/tippy.js@6/dist/tippy-bundle.umd.min.js"></script>
+  <script src="./nav.js"></script>
+  <script>
+  // ============================================================
+  // CHAPTER 5 — Why BoltDB Wasn't Enough
+  // ============================================================
+
+  // --- Section 0: Chapter plumbing (tooltips, teaser reveals, Chart defaults) ---
+  const CH5_PLUMBING = (() => {
+    const S = window.LokiShared;
+
+    // Teaser reveals: click-to-expand, never hover (mobile rule)
+    document.querySelectorAll('.teaser-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const panel = document.getElementById(btn.getAttribute('aria-controls'));
+        if (!panel) return;
+        const open = panel.classList.toggle('hidden') === false;
+        btn.setAttribute('aria-expanded', String(open));
+      });
+    });
+
+    // Tippy tooltips — click-triggered (tap-friendly, no hover dependence)
+    if (window.tippy) {
+      tippy('[data-tippy-content]', {
+        theme: 'loki',
+        trigger: 'click',
+        interactive: false,
+        maxWidth: 340,
+        appendTo: document.body
+      });
+    }
+
+    // Chart.js global theming for this page
+    if (window.Chart) {
+      Chart.defaults.color = S.COLORS.textSecondary;
+      Chart.defaults.borderColor = S.COLORS.border;
+      Chart.defaults.font.family = "'JetBrains Mono', monospace";
+      Chart.defaults.font.size = 11;
+    }
+
+    return true;
+  })();
+
+  // --- Section P1: Index fragmentation animation + index file growth chart ---
+  // Source: https://grafana.com/docs/loki/latest/operations/storage/boltdb-shipper/
+  //   - each ingester ships its own BoltDB index files to object storage (~1 min sync)
+  //   - index period MUST be 24h -> files grow as ingesters x days
+  //   - compactor downloads all per-ingester files for a day and merges them into one
+  //   - queriers sync index files locally before they can serve queries
+  const P1_FRAGMENTATION = (() => {
+    const S = window.LokiShared, C = S.COLORS;
+    const card = document.getElementById('problem-1');
+    if (!card || typeof d3 === 'undefined') return null;
+
+    const FILE_MB = 4;                 // illustrative avg per-ingester daily file size (MB)
+    const MAX_DAYS = 30;
+    const ICON_CAP = S.isMobile() ? 48 : 96;  // on-screen icon cap; counters stay exact
+    const COLS = 12;
+    const BUCKET = { x: 205, y: 38, w: 400, h: 262 };
+    const COMPACTOR = { x: 700, y: 105 };
+    const QUERIER = { x: 700, y: 250 };
+
+    const ingSlider = document.getElementById('p1-ingesters');
+    const daySlider = document.getElementById('p1-days');
+    const ingOut = document.getElementById('p1-ingesters-out');
+    const dayOut = document.getElementById('p1-days-out');
+    const stats = document.getElementById('p1-stats');
+
+    let built = false, compacted = false, busy = false;
+    let playTimer = null;
+    let svg, filesG, dotsG, ingHexG, plusText;
+    let chart = null;
+
+    const I = () => +ingSlider.value;
+    const D = () => +daySlider.value;
+    const fileCount = () => (compacted ? D() : I() * D());
+
+    function iconXY(i) {
+      return {
+        x: BUCKET.x + 16 + (i % COLS) * 32,
+        y: BUCKET.y + 34 + Math.floor(i / COLS) * 27
+      };
+    }
+
+    function build() {
+      svg = d3.select('#p1-svg');
+
+      // Ingester hexes (left)
+      ingHexG = svg.append('g');
+
+      // S3 bucket
+      svg.append('rect')
+        .attr('x', BUCKET.x).attr('y', BUCKET.y)
+        .attr('width', BUCKET.w).attr('height', BUCKET.h)
+        .attr('rx', 10)
+        .attr('fill', C.surface).attr('stroke', C.border);
+      svg.append('text').attr('class', 'hex-label-svg')
+        .attr('x', BUCKET.x + BUCKET.w / 2).attr('y', BUCKET.y + 20)
+        .text('Object storage (S3) — index files');
+
+      filesG = svg.append('g');
+      plusText = svg.append('text').attr('class', 'svg-text')
+        .attr('x', BUCKET.x + BUCKET.w - 14).attr('y', BUCKET.y + BUCKET.h - 12)
+        .attr('text-anchor', 'end').text('');
+
+      // Compactor hex (BoltDB-era component -> purple)
+      svg.append('path').attr('d', S.hexPath(COMPACTOR.x, COMPACTOR.y, 36))
+        .attr('class', 'hex-tile hex-2x');
+      svg.append('text').attr('class', 'hex-label-svg')
+        .attr('x', COMPACTOR.x).attr('y', COMPACTOR.y - 2).text('COMPACTOR');
+      svg.append('text').attr('class', 'hex-sublabel-svg')
+        .attr('x', COMPACTOR.x).attr('y', COMPACTOR.y + 12).text('merge + re-upload');
+
+      // Querier hex (read path -> blue)
+      svg.append('path').attr('d', S.hexPath(QUERIER.x, QUERIER.y, 36))
+        .attr('class', 'hex-tile hex-read');
+      svg.append('text').attr('class', 'hex-label-svg')
+        .attr('x', QUERIER.x).attr('y', QUERIER.y - 2).text('QUERIER');
+      svg.append('text').attr('class', 'hex-sublabel-svg')
+        .attr('x', QUERIER.x).attr('y', QUERIER.y + 12).text('syncs index first');
+
+      dotsG = svg.append('g');
+      built = true;
+    }
+
+    function renderIngesters() {
+      const n = Math.min(I(), 3);
+      const ys = [95, 165, 235];
+      const data = d3.range(n);
+      const sel = ingHexG.selectAll('g.ing').data(data, (d) => d);
+      const ent = sel.enter().append('g').attr('class', 'ing');
+      ent.append('path')
+        .attr('d', (d) => S.hexPath(95, ys[d], 32))
+        .attr('class', 'hex-tile hex-2x');
+      ent.append('text').attr('class', 'hex-label-svg')
+        .attr('x', 95).attr('y', (d) => ys[d] + 4).text('INGESTER');
+      sel.exit().remove();
+
+      ingHexG.selectAll('text.count').remove();
+      ingHexG.append('text').attr('class', 'svg-text count')
+        .attr('x', 95).attr('y', 300).attr('text-anchor', 'middle')
+        .attr('fill', C.purple)
+        .text('× ' + I() + ' ingester' + (I() > 1 ? 's' : ''));
+    }
+
+    function renderFiles() {
+      const total = fileCount();
+      const shown = Math.min(total, ICON_CAP);
+      const sel = filesG.selectAll('rect.f').data(d3.range(shown), (d) => d);
+      sel.enter().append('rect').attr('class', 'f')
+        .attr('width', compacted ? 26 : 22).attr('height', compacted ? 18 : 15)
+        .attr('rx', 2)
+        .attr('x', (d) => iconXY(d).x).attr('y', (d) => iconXY(d).y)
+        .attr('fill', C.surfaceRaised)
+        .attr('stroke', C.purple)
+        .attr('stroke-width', compacted ? 2 : 1)
+        .attr('opacity', 0)
+        .transition().duration(S.reducedMotion() ? 0 : 200)
+        .attr('opacity', 1);
+      sel.attr('width', compacted ? 26 : 22)
+        .attr('height', compacted ? 18 : 15)
+        .attr('stroke-width', compacted ? 2 : 1);
+      sel.exit().remove();
+      plusText.text(total > shown ? '+' + (total - shown).toLocaleString() + ' more (drawn capped)' : '');
+    }
+
+    function baseStats() {
+      const n = fileCount();
+      if (compacted) {
+        stats.innerHTML = 'After compaction: <b>' + n.toLocaleString() + ' files</b> (1 per day — the floor). ' +
+          'Tomorrow the per-ingester files start piling up again.';
+      } else {
+        stats.innerHTML = '<b>' + n.toLocaleString() + ' index files in S3</b> = ' + I() +
+          ' ingester' + (I() > 1 ? 's' : '') + ' × ' + D() + ' day' + (D() > 1 ? 's' : '') +
+          ' (each ingester writes its own BoltDB file per 24h period).';
+      }
+    }
+
+    function sync() {
+      ingOut.value = String(I());
+      dayOut.value = String(D());
+      if (!built) return;
+      renderIngesters();
+      renderFiles();
+      baseStats();
+      updateChart();
+    }
+
+    function stopPlay() {
+      if (playTimer) { clearInterval(playTimer); playTimer = null; }
+    }
+
+    function flyDots(n, from, to, done) {
+      if (S.reducedMotion()) { if (done) done(); return; }
+      const count = Math.min(n, S.isMobile() ? 12 : 18); // particle cap
+      const dots = dotsG.selectAll(null).data(d3.range(count)).enter()
+        .append('circle').attr('class', 'flow-dot').attr('r', 4)
+        .attr('cx', (d) => from(d).x + 11).attr('cy', (d) => from(d).y + 8);
+      dots.transition().duration(850).delay((d, i) => i * 45)
+        .attr('cx', to.x).attr('cy', to.y)
+        .remove()
+        .end().then(() => { if (done) done(); }).catch(() => { /* interrupted on scroll-out */ });
+    }
+
+    function runCompactor() {
+      if (busy || !built) return;
+      if (compacted) { baseStats(); return; }
+      busy = true;
+      stopPlay();
+      const n = fileCount();
+      stats.innerHTML = 'Compactor: listing + downloading <b>all ' + n.toLocaleString() +
+        ' files</b> (~' + (n * FILE_MB).toLocaleString() + ' MB) to merge them…';
+      flyDots(n, iconXY, COMPACTOR, () => {
+        compacted = true;
+        renderFiles();
+        stats.innerHTML = 'Compactor merged ' + n.toLocaleString() + ' files (~' +
+          (n * FILE_MB).toLocaleString() + ' MB downloaded) into <b>' + D().toLocaleString() +
+          ' files</b> (1/day), then re-uploaded them. It will do this again. And again.';
+        busy = false;
+      });
+      if (S.reducedMotion()) { /* flyDots already invoked done synchronously */ }
+    }
+
+    function runQuerier() {
+      if (busy || !built) return;
+      busy = true;
+      stopPlay();
+      const n = fileCount();
+      const mb = compacted ? n * FILE_MB * 3 : n * FILE_MB; // merged daily files are larger
+      flyDots(n, iconXY, QUERIER, () => {
+        stats.innerHTML = 'New querier: synced <b>' + n.toLocaleString() + ' index files</b> (~' +
+          mb.toLocaleString() + ' MB) from S3 <em>before answering its first query</em>. ' +
+          'Every querier restart or scale-up pays this toll.';
+        busy = false;
+      });
+    }
+
+    function play() {
+      if (busy || !built) return;
+      stopPlay();
+      compacted = false;
+      daySlider.value = '1';
+      if (S.reducedMotion()) { daySlider.value = String(MAX_DAYS); sync(); return; }
+      sync();
+      playTimer = setInterval(() => {
+        const d = D() + 1;
+        daySlider.value = String(Math.min(d, MAX_DAYS));
+        sync();
+        if (d >= MAX_DAYS) stopPlay();
+      }, 150);
+    }
+
+    function reset() {
+      stopPlay();
+      busy = false;
+      compacted = false;
+      if (dotsG) dotsG.selectAll('*').interrupt().remove();
+      ingSlider.value = '3';
+      daySlider.value = '10';
+      sync();
+    }
+
+    // Growth chart: files in S3 over 90 days, before vs after compaction
+    function makeChart() {
+      const ctx = document.getElementById('p1-chart');
+      if (!ctx || !window.Chart || chart) return;
+      const days = d3.range(0, 91, 5);
+      chart = new Chart(ctx, {
+        type: 'line',
+        data: {
+          labels: days,
+          datasets: [
+            {
+              label: 'before compaction (ingesters × days)',
+              data: days.map((d) => d * I()),
+              borderColor: C.purple, backgroundColor: C.purple,
+              pointRadius: 0, borderWidth: 2, tension: 0
+            },
+            {
+              label: 'after compaction (1 file / day)',
+              data: days.map((d) => d),
+              borderColor: C.textSecondary, backgroundColor: C.textSecondary,
+              borderDash: [6, 4], pointRadius: 0, borderWidth: 2, tension: 0
+            }
+          ]
+        },
+        options: {
+          animation: { duration: S.isMobile() ? 0 : 500 },
+          responsive: true,
+          maintainAspectRatio: false,
+          interaction: { mode: 'index', intersect: false },
+          scales: {
+            x: { title: { display: true, text: 'days of retention' }, grid: { color: C.border } },
+            y: { title: { display: true, text: 'index files in S3' }, grid: { color: C.border }, beginAtZero: true }
+          },
+          plugins: { legend: { labels: { boxWidth: 14 } } }
+        }
+      });
+    }
+
+    function updateChart() {
+      if (!chart) return;
+      chart.data.datasets[0].data = chart.data.labels.map((d) => d * I());
+      chart.data.datasets[0].label = 'before compaction (' + I() + ' ingesters × days)';
+      chart.update();
+    }
+
+    ingSlider.addEventListener('input', () => { compacted = false; sync(); });
+    daySlider.addEventListener('input', () => { compacted = false; stopPlay(); sync(); });
+    document.getElementById('p1-play').addEventListener('click', play);
+    document.getElementById('p1-compact').addEventListener('click', runCompactor);
+    document.getElementById('p1-querier').addEventListener('click', runQuerier);
+    document.getElementById('p1-reset').addEventListener('click', reset);
+
+    // Nothing runs until scrolled into view; everything pauses on exit
+    S.onVisible(card, {
+      enter: () => {
+        if (!built) { build(); makeChart(); sync(); }
+      },
+      exit: () => {
+        stopPlay();
+        busy = false;
+        if (dotsG) dotsG.selectAll('*').interrupt().remove();
+      }
+    });
+
+    return true;
+  })();
+
+  // --- Section P2: Static query sharding simulator ---
+  // Source: https://grafana.com/docs/loki/latest/configure/ (period_config.row_shards, default 16)
+  //         https://grafana.com/docs/loki/latest/operations/storage/tsdb/ (contrast: TSDB shards dynamically)
+  const P2_SHARDING = (() => {
+    const S = window.LokiShared, C = S.COLORS;
+    const card = document.getElementById('problem-2');
+    if (!card) return null;
+
+    const SHARD_OPTS = [4, 8, 16, 32, 64];   // power-of-two row_shards choices; 16 = default
+    const RANGES = [
+      // streams touched grows with range; GB assumes ~100 GB/day tenant ingest (worked example)
+      { label: '5 minutes', minutes: 5,     streams: 6 },
+      { label: '1 hour',    minutes: 60,    streams: 24 },
+      { label: '6 hours',   minutes: 360,   streams: 64 },
+      { label: '1 day',     minutes: 1440,  streams: 160 },
+      { label: '7 days',    minutes: 10080, streams: 420 }
+    ];
+    const GB_PER_DAY = 100;  // illustrative tenant ingest rate
+    const OOM_GB = 8;        // illustrative per-shard scan budget before memory pressure
+
+    const shardSlider = document.getElementById('p2-shards');
+    const rangeSlider = document.getElementById('p2-range');
+    const shardOut = document.getElementById('p2-shards-out');
+    const rangeOut = document.getElementById('p2-range-out');
+    const grid = document.getElementById('p2-grid');
+    const statsEl = document.getElementById('p2-stats');
+    const queryLine = document.getElementById('p2-queryline');
+
+    let visible = false;
+
+    // Deterministic per-stream jitter so volumes look organic but are reproducible
+    function jitter(i) {
+      const x = Math.sin((i + 1) * 12.9898) * 43758.5453;
+      return 0.5 + (x - Math.floor(x)); // 0.5 .. 1.5
+    }
+
+    function model() {
+      const shards = SHARD_OPTS[+shardSlider.value];
+      const range = RANGES[+rangeSlider.value];
+      const totalGb = (range.minutes / 1440) * GB_PER_DAY;
+      const cells = [];
+      for (let s = 0; s < shards; s++) cells.push({ streams: 0, gb: 0 });
+
+      // Hash streams onto shards (real Loki hashes stream fingerprints into row shards)
+      let weightSum = 0;
+      const w = [];
+      for (let i = 0; i < range.streams; i++) { w.push(jitter(i)); weightSum += w[i]; }
+      for (let i = 0; i < range.streams; i++) {
+        const shard = ((i * 7919) + 13) % shards; // deterministic spread
+        cells[shard].streams++;
+        cells[shard].gb += totalGb * (w[i] / weightSum);
+      }
+      return { shards, range, totalGb, cells };
+    }
+
+    function render(animate) {
+      const m = model();
+      shardOut.value = String(m.shards);
+      rangeOut.value = m.range.label;
+      queryLine.innerHTML = '<span class="path-read">{app="nginx"}</span> over <b>' +
+        m.range.label + '</b> → split into <b style="color:' + C.purple + '">' +
+        m.shards + ' shards</b> — always ' + m.shards + ', no matter what.';
+
+      grid.innerHTML = '';
+      let wasted = 0, oom = 0;
+      m.cells.forEach((cell, idx) => {
+        const div = document.createElement('div');
+        let cls = 'p2-cell', tag = 'ok';
+        if (cell.streams === 0) { cls += ' wasted'; tag = 'empty'; wasted++; }
+        else if (cell.gb > OOM_GB) { cls += ' oom'; tag = 'OOM?'; oom++; }
+        div.className = cls;
+        const gbTxt = cell.gb >= 10 ? cell.gb.toFixed(0) : (cell.gb >= 0.1 ? cell.gb.toFixed(1) : (cell.gb > 0 ? cell.gb.toFixed(2) : '0'));
+        div.innerHTML =
+          '<div class="meta">#' + idx + '<br>' + cell.streams + ' str<br>' + gbTxt + ' GB</div>' +
+          '<div class="fill"></div>' +
+          '<div class="tag">' + tag + '</div>';
+        grid.appendChild(div);
+        const pct = cell.gb <= 0 ? 0 : Math.max(4, Math.min(96, (cell.gb / (OOM_GB * 1.4)) * 100));
+        // set height on next frame so the CSS transition animates the bar
+        requestAnimationFrame(() => { div.querySelector('.fill').style.height = pct + '%'; });
+      });
+
+      if (animate && visible && window.anime && !S.reducedMotion()) {
+        anime({
+          targets: '#p2-grid .p2-cell',
+          opacity: [0, 1],
+          translateY: [10, 0],
+          scale: [0.92, 1],
+          delay: anime.stagger(Math.min(18, 600 / m.shards)),
+          duration: 240,
+          easing: 'easeOutQuad'
+        });
+      }
+
+      const avg = m.cells.filter((c) => c.streams > 0).reduce((a, c) => a + c.gb, 0) /
+                  Math.max(1, m.cells.filter((c) => c.streams > 0).length);
+      let msg = '';
+      if (wasted > 0) {
+        msg += '<b>' + wasted + ' of ' + m.shards + ' shards (' +
+          Math.round((wasted / m.shards) * 100) + '%) matched zero streams</b> — scheduled, ' +
+          'executed, and merged for nothing. Pure parallelism overhead. ';
+      }
+      if (oom > 0) {
+        msg += '<b style="color:' + C.error + '">' + oom + ' shard' + (oom > 1 ? 's' : '') +
+          ' must each chew through ~' + avg.toFixed(0) + ' GB of chunks</b> — querier OOM territory, ' +
+          'and the static config can’t add more shards to help. ';
+      }
+      if (!wasted && !oom) {
+        msg += 'This range happens to fit the static shard count nicely (~' + avg.toFixed(1) +
+          ' GB/shard). The config was tuned for queries of exactly this size — and only this size. ';
+      }
+      msg += '<span class="text-secondary">Total scanned: ~' +
+        (m.totalGb >= 10 ? m.totalGb.toFixed(0) : m.totalGb.toFixed(1)) + ' GB across ' +
+        m.range.streams + ' streams.</span>';
+      statsEl.innerHTML = msg;
+    }
+
+    shardSlider.addEventListener('input', () => render(false));
+    rangeSlider.addEventListener('input', () => render(false));
+    document.getElementById('p2-run').addEventListener('click', () => render(true));
+
+    S.onVisible(card, {
+      enter: () => { visible = true; render(true); },
+      exit: () => { visible = false; }
+    });
+
+    return true;
+  })();
+
+  // --- Section P3: Multi-label AND query bottleneck (BoltDB vs TSDB preview) ---
+  // Source: BoltDB stores index rows as B-tree keys per label; multi-matcher queries
+  // resolve each matcher independently then intersect chunk-ref sets in memory.
+  // (grafana/loki pkg/storage/stores/series/index — series store matcher resolution)
+  // TSDB contrast: pre-sorted postings, streaming intersection (Prometheus TSDB design).
+  const P3_INTERSECTION = (() => {
+    const S = window.LokiShared, C = S.COLORS;
+    const card = document.getElementById('problem-3');
+    if (!card || typeof d3 === 'undefined') return null;
+
+    const ROWS = [
+      { sel: 'app="nginx"',       set: 'A', refs: '1,000' },
+      { sel: 'env="prod"',        set: 'B', refs: '800' },
+      { sel: 'region="us-east"',  set: 'C', refs: '400' }
+    ];
+    const EXPLAIN = [
+      'Step 1 — Full B-tree scan for app="nginx" → result set A: 1,000 chunk refs pulled into memory.',
+      'Step 2 — Another full scan, from the top, for env="prod" → result set B: 800 chunk refs. Nothing learned from step 1 helps here.',
+      'Step 3 — A third full scan for region="us-east" → result set C: 400 chunk refs. Three labels, three complete scans.',
+      'Step 4 — Now intersect A ∩ B ∩ C entirely in memory → D: 250 chunk refs survive. The N×M merge cost grows with every label you add.',
+      'Step 5 — All that work just produced a list. The 250 chunks themselves still have to be fetched from S3.'
+    ];
+    const BAR = { x: 128, w: 138, h: 12 };
+    const ROW_Y = [52, 116, 180];
+
+    let built = false, stepIdx = 0, timers = [];
+    let bolt, tsdb, tsdbPlayed = false;
+    const explainEl = document.getElementById('p3-explain');
+
+    const dur = () => (S.reducedMotion() ? 0 : 700);
+
+    function buildBolt() {
+      bolt = d3.select('#p3-svg-bolt');
+      ROWS.forEach((r, i) => {
+        const y = ROW_Y[i];
+        bolt.append('text').attr('class', 'svg-text').attr('x', 8).attr('y', y + 4)
+          .attr('fill', C.textPrimary).text(r.sel);
+        bolt.append('text').attr('class', 'svg-text').attr('x', BAR.x).attr('y', y - 10)
+          .text('full B-tree scan');
+        bolt.append('rect')
+          .attr('x', BAR.x).attr('y', y - 6).attr('width', BAR.w).attr('height', BAR.h)
+          .attr('rx', 3).attr('fill', C.surfaceRaised).attr('stroke', C.border);
+        bolt.append('rect').attr('id', 'p3-fill-' + i)
+          .attr('x', BAR.x).attr('y', y - 6).attr('width', 0).attr('height', BAR.h)
+          .attr('rx', 3).attr('fill', C.purple);
+        const g = bolt.append('g').attr('id', 'p3-res-' + i).attr('opacity', 0);
+        g.append('rect').attr('x', 286).attr('y', y - 16).attr('width', 134).attr('height', 32)
+          .attr('rx', 5).attr('fill', C.surfaceRaised).attr('stroke', C.purple);
+        g.append('text').attr('class', 'svg-text').attr('x', 353).attr('y', y + 4)
+          .attr('text-anchor', 'middle').attr('fill', C.textPrimary)
+          .text(r.set + ' · ' + r.refs + ' refs');
+      });
+
+      // Step 4: in-memory intersection
+      ROWS.forEach((r, i) => {
+        bolt.append('path').attr('class', 'p3-link')
+          .attr('d', 'M 353 ' + (ROW_Y[i] + 16) + ' C 353 ' + (ROW_Y[i] + 60) + ', 210 230, 210 252')
+          .attr('fill', 'none').attr('stroke', C.purple).attr('stroke-dasharray', '4 3')
+          .attr('opacity', 0);
+      });
+      const ig = bolt.append('g').attr('id', 'p3-intersect').attr('opacity', 0);
+      ig.append('rect').attr('x', 118).attr('y', 252).attr('width', 184).attr('height', 36)
+        .attr('rx', 5).attr('fill', C.surfaceRaised).attr('stroke', C.purple).attr('stroke-width', 2);
+      ig.append('text').attr('class', 'svg-text').attr('x', 210).attr('y', 268)
+        .attr('text-anchor', 'middle').attr('fill', C.textPrimary).text('A ∩ B ∩ C (in memory)');
+      ig.append('text').attr('class', 'svg-text').attr('x', 210).attr('y', 282)
+        .attr('text-anchor', 'middle').attr('fill', C.purple).text('D · 250 refs');
+
+      // Step 5: still fetch from S3
+      const fg = bolt.append('g').attr('id', 'p3-fetch').attr('opacity', 0);
+      fg.append('path')
+        .attr('d', 'M 302 282 C 330 290, 330 310, 344 318')
+        .attr('fill', 'none').attr('stroke', C.orange).attr('stroke-width', 2)
+        .attr('marker-end', '');
+      fg.append('rect').attr('x', 346).attr('y', 312).attr('width', 74).attr('height', 40)
+        .attr('rx', 6).attr('fill', C.surface).attr('stroke', C.orange);
+      fg.append('text').attr('class', 'svg-text').attr('x', 383).attr('y', 329)
+        .attr('text-anchor', 'middle').attr('fill', C.textPrimary).text('S3');
+      fg.append('text').attr('class', 'svg-text').attr('x', 383).attr('y', 344)
+        .attr('text-anchor', 'middle').attr('fill', C.orange).text('250 GETs');
+      bolt.append('text').attr('id', 'p3-fetch-note').attr('class', 'svg-text')
+        .attr('x', 8).attr('y', 340).attr('opacity', 0)
+        .text('…and only NOW do chunk fetches begin');
+    }
+
+    function runStep(i) {
+      if (i < 3) {
+        bolt.select('#p3-fill-' + i).transition().duration(dur()).attr('width', BAR.w);
+        bolt.select('#p3-res-' + i).transition().delay(dur() * 0.9).duration(dur() * 0.4).attr('opacity', 1);
+      } else if (i === 3) {
+        bolt.selectAll('.p3-link').transition().duration(dur() * 0.6).attr('opacity', 1);
+        bolt.select('#p3-intersect').transition().delay(dur() * 0.5).duration(dur() * 0.5).attr('opacity', 1);
+      } else if (i === 4) {
+        bolt.select('#p3-fetch').transition().duration(dur() * 0.7).attr('opacity', 1);
+        bolt.select('#p3-fetch-note').transition().duration(dur() * 0.7).attr('opacity', 1);
+      }
+      explainEl.textContent = EXPLAIN[i];
+    }
+
+    function clearTimers() { timers.forEach(clearTimeout); timers = []; }
+
+    function resetBolt() {
+      clearTimers();
+      stepIdx = 0;
+      if (!built) return;
+      bolt.selectAll('rect[id^="p3-fill-"]').interrupt().attr('width', 0);
+      bolt.selectAll('g[id^="p3-res-"]').interrupt().attr('opacity', 0);
+      bolt.selectAll('.p3-link').interrupt().attr('opacity', 0);
+      bolt.select('#p3-intersect').interrupt().attr('opacity', 0);
+      bolt.select('#p3-fetch').interrupt().attr('opacity', 0);
+      bolt.select('#p3-fetch-note').interrupt().attr('opacity', 0);
+      explainEl.textContent = 'Press "Next step" — or Replay to watch all 5 steps.';
+    }
+
+    function next() {
+      if (!built) return;
+      if (stepIdx >= EXPLAIN.length) { resetBolt(); return; }
+      runStep(stepIdx);
+      stepIdx++;
+    }
+
+    function playAll() {
+      resetBolt();
+      if (S.reducedMotion()) {
+        for (let i = 0; i < EXPLAIN.length; i++) runStep(i);
+        stepIdx = EXPLAIN.length;
+        return;
+      }
+      for (let i = 0; i < EXPLAIN.length; i++) {
+        timers.push(setTimeout(() => { runStep(i); stepIdx = i + 1; }, i * 1050));
+      }
+    }
+
+    // --- TSDB preview panel (right) ---
+    const LISTS = [
+      { label: 'app=nginx',      vals: [3, 7, 12, 19, 24, 31, 42, 58] },
+      { label: 'env=prod',       vals: [7, 12, 19, 33, 42, 51] },
+      { label: 'region=us-east', vals: [7, 19, 42, 60] }
+    ];
+    const COMMON = [7, 19, 42];
+
+    function buildTsdb() {
+      tsdb = d3.select('#p3-svg-tsdb');
+      tsdb.append('text').attr('class', 'svg-text').attr('x', 8).attr('y', 26)
+        .attr('fill', C.green).text('pre-sorted posting lists (one per label=value)');
+      LISTS.forEach((list, r) => {
+        const y = 60 + r * 64;
+        tsdb.append('text').attr('class', 'svg-text').attr('x', 8).attr('y', y + 4)
+          .attr('fill', C.textPrimary).text(list.label);
+        list.vals.forEach((v, i) => {
+          const x = 128 + i * 37;
+          const isCommon = COMMON.indexOf(v) !== -1;
+          tsdb.append('rect').attr('class', isCommon ? 'p3t-common' : null)
+            .attr('x', x).attr('y', y - 14).attr('width', 32).attr('height', 22).attr('rx', 4)
+            .attr('fill', C.surfaceRaised)
+            .attr('stroke', isCommon ? C.green : C.border)
+            .attr('stroke-width', isCommon ? 1.5 : 1);
+          tsdb.append('text').attr('class', 'svg-text')
+            .attr('x', x + 16).attr('y', y + 1).attr('text-anchor', 'middle')
+            .attr('fill', isCommon ? C.green : C.textSecondary).text(v);
+        });
+      });
+      tsdb.append('text').attr('class', 'svg-text').attr('x', 8).attr('y', 282)
+        .attr('fill', C.textPrimary).text('∩ result');
+      const mg = tsdb.append('g').attr('id', 'p3t-merged').attr('opacity', S.reducedMotion() ? 1 : 0);
+      COMMON.forEach((v, i) => {
+        const x = 128 + i * 37;
+        mg.append('rect').attr('x', x).attr('y', 264).attr('width', 32).attr('height', 22)
+          .attr('rx', 4).attr('fill', 'rgba(52,211,153,0.15)').attr('stroke', C.green).attr('stroke-width', 1.5);
+        mg.append('text').attr('class', 'svg-text').attr('x', x + 16).attr('y', 279)
+          .attr('text-anchor', 'middle').attr('fill', C.green).text(v);
+      });
+      tsdb.append('text').attr('class', 'svg-text').attr('x', 8).attr('y', 320)
+        .attr('fill', C.textSecondary)
+        .text('one streaming zipper pass — no rescans, no big sets');
+      tsdb.append('text').attr('class', 'svg-text').attr('x', 8).attr('y', 338)
+        .attr('fill', C.green).text('how? → Chapter 6');
+    }
+
+    function playTsdb() {
+      if (!tsdb || S.reducedMotion()) return;
+      const mg = tsdb.select('#p3t-merged');
+      mg.attr('opacity', 0).attr('transform', 'translate(0,-12)');
+      mg.transition().duration(800).delay(250)
+        .attr('opacity', 1).attr('transform', 'translate(0,0)');
+      tsdb.selectAll('.p3t-common')
+        .transition().duration(350)
+        .attr('stroke-width', 3)
+        .transition().duration(350)
+        .attr('stroke-width', 1.5);
+    }
+
+    document.getElementById('p3-step').addEventListener('click', () => { clearTimers(); next(); });
+    document.getElementById('p3-replay').addEventListener('click', playAll);
+    document.getElementById('p3-replay-tsdb').addEventListener('click', playTsdb);
+
+    S.onVisible(card, {
+      enter: () => {
+        if (!built) {
+          buildBolt();
+          buildTsdb();
+          built = true;
+          playAll();          // demo runs once when first scrolled into view
+          if (!tsdbPlayed) { tsdbPlayed = true; playTsdb(); }
+        }
+      },
+      exit: () => { clearTimers(); }
+    });
+
+    // --- Complexity curve chart ---
+    let chart = null;
+    const N_PER_LABEL = 8; // relative result-set breadth per label (illustrative)
+    function chartData(k) {
+      const labels = [], boltY = [], tsdbY = [];
+      for (let i = 1; i <= k; i++) {
+        labels.push(i + ' label' + (i > 1 ? 's' : ''));
+        boltY.push(Math.pow(N_PER_LABEL, i)); // O(n^k) worst case
+        tsdbY.push(N_PER_LABEL * i);          // ~O(n*k) sorted merge
+      }
+      return { labels, boltY, tsdbY };
+    }
+    function makeChart() {
+      const ctx = document.getElementById('p3-chart');
+      if (!ctx || !window.Chart || chart) return;
+      const d = chartData(+document.getElementById('p3-labels').value);
+      chart = new Chart(ctx, {
+        type: 'line',
+        data: {
+          labels: d.labels,
+          datasets: [
+            { label: 'BoltDB worst case — O(n^k)', data: d.boltY,
+              borderColor: C.purple, backgroundColor: C.purple, borderWidth: 2, pointRadius: 3, tension: 0.25 },
+            { label: 'sorted-merge — ~O(n·k)', data: d.tsdbY,
+              borderColor: C.green, backgroundColor: C.green, borderWidth: 2, pointRadius: 3, borderDash: [6, 4], tension: 0.25 }
+          ]
+        },
+        options: {
+          animation: { duration: S.isMobile() ? 0 : 450 },
+          responsive: true,
+          maintainAspectRatio: false,
+          scales: {
+            x: { grid: { color: C.border } },
+            y: { type: 'logarithmic', title: { display: true, text: 'relative work (log)' }, grid: { color: C.border } }
+          },
+          plugins: { legend: { labels: { boxWidth: 14 } } }
+        }
+      });
+    }
+    const kSlider = document.getElementById('p3-labels');
+    kSlider.addEventListener('input', () => {
+      document.getElementById('p3-labels-out').value = kSlider.value;
+      if (!chart) return;
+      const d = chartData(+kSlider.value);
+      chart.data.labels = d.labels;
+      chart.data.datasets[0].data = d.boltY;
+      chart.data.datasets[1].data = d.tsdbY;
+      chart.update();
+    });
+    S.onVisible('#p3-chart', { enter: () => makeChart(), once: true });
+
+    return true;
+  })();
+
+  // --- Section P4: Content-filter chunk grid ({app="nginx"} |= "error") ---
+  // Source: BoltDB index resolves LABELS only; line-filter expressions are evaluated
+  // by fetching, decompressing and scanning every candidate chunk.
+  // (grafana/loki docs: query path; bloom filters were introduced precisely for this gap)
+  const P4_CHUNKGRID = (() => {
+    const S = window.LokiShared, C = S.COLORS;
+    const card = document.getElementById('problem-4');
+    const canvas = document.getElementById('p4-canvas');
+    if (!card || !canvas) return null;
+
+    const TOTAL = 1000;          // real chunk count the counters describe
+    const MATCH_TOTAL = 20;      // chunks that truly contain "error"
+    const FETCH_MS = 1300;       // sweep duration: fetch phase
+    const SCAN_MS = 4200;        // sweep duration: scan phase
+
+    const mobile = S.isMobile();
+    const VISIBLE = mobile ? 200 : 1000;   // icon cap on mobile (counters stay exact)
+    const COLS = mobile ? 20 : 50;
+    const ROWS = VISIBLE / COLS;
+    const MATCH_VISIBLE = Math.round(MATCH_TOTAL * (VISIBLE / TOTAL));
+
+    if (mobile) {
+      document.getElementById('p4-cap-note').textContent =
+        'Small screen: drawing 200 of the 1,000 chunks (icon cap for performance) — the counters always describe the full 1,000.';
+    }
+
+    // Deterministic match positions, spread across the grid
+    const matchSet = {};
+    for (let j = 0; j < MATCH_VISIBLE; j++) matchSet[(j * 53 + 17) % VISIBLE] = true;
+
+    const ctx2d = canvas.getContext('2d');
+    let cell = 0, gap = 3, w = 0, h = 0;
+    let phase = 'idle';          // idle | fetch | scan | done
+    let fetchN = 0, scanN = 0;
+    let built = false, ranOnce = false;
+
+    const els = {
+      fetched: document.getElementById('p4-fetched'),
+      scanned: document.getElementById('p4-scanned'),
+      matched: document.getElementById('p4-matched'),
+      wasted: document.getElementById('p4-wasted'),
+      status: document.getElementById('p4-status')
+    };
+
+    function layout() {
+      const cw = Math.min(canvas.parentElement.clientWidth - 8, 1000);
+      cell = Math.max(6, Math.floor((cw - (COLS + 1) * gap) / COLS));
+      w = COLS * (cell + gap) + gap;
+      h = ROWS * (cell + gap) + gap;
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      canvas.style.width = w + 'px';
+      canvas.style.height = h + 'px';
+      canvas.width = Math.round(w * dpr);
+      canvas.height = Math.round(h * dpr);
+      ctx2d.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+
+    function draw() {
+      ctx2d.clearRect(0, 0, w, h);
+      for (let i = 0; i < VISIBLE; i++) {
+        const x = gap + (i % COLS) * (cell + gap);
+        const y = gap + Math.floor(i / COLS) * (cell + gap);
+        const isMatch = !!matchSet[i];
+        if (i < scanN) {
+          if (isMatch) {
+            ctx2d.fillStyle = C.orange;
+            ctx2d.fillRect(x, y, cell, cell);
+            ctx2d.strokeStyle = C.warn;
+            ctx2d.strokeRect(x - 0.5, y - 0.5, cell + 1, cell + 1);
+          } else {
+            ctx2d.fillStyle = C.border;       // scanned, no match -> grey (wasted)
+            ctx2d.fillRect(x, y, cell, cell);
+          }
+        } else if (i < fetchN) {
+          ctx2d.fillStyle = 'rgba(249,115,22,0.6)'; // fetched, awaiting scan
+          ctx2d.fillRect(x, y, cell, cell);
+        } else {
+          ctx2d.fillStyle = C.surfaceRaised;        // chunk ref known from index
+          ctx2d.fillRect(x, y, cell, cell);
+          ctx2d.strokeStyle = 'rgba(167,139,250,0.5)';
+          ctx2d.strokeRect(x + 0.5, y + 0.5, cell - 1, cell - 1);
+        }
+      }
+    }
+
+    const scale = (n) => Math.round((Math.min(n, VISIBLE) / VISIBLE) * TOTAL);
+
+    function counters() {
+      const fetched = scale(fetchN);
+      const scanned = scale(scanN);
+      let matched = 0;
+      for (const k in matchSet) { if (+k < scanN) matched++; }
+      const matchedTotal = Math.round(matched * (TOTAL / VISIBLE) * (MATCH_TOTAL / Math.max(1, Math.round(MATCH_TOTAL)))) ;
+      const matchedDisplay = phase === 'done' ? MATCH_TOTAL : Math.min(MATCH_TOTAL, Math.round(matched * (TOTAL / VISIBLE)));
+      els.fetched.textContent = fetched.toLocaleString();
+      els.scanned.textContent = scanned.toLocaleString();
+      els.matched.textContent = String(matchedDisplay);
+      els.wasted.textContent = (phase === 'done' ? (TOTAL - MATCH_TOTAL) : Math.max(0, scanned - matchedDisplay)).toLocaleString();
+      void matchedTotal;
+    }
+
+    const loop = S.rafLoop((dt) => {
+      if (phase === 'fetch') {
+        fetchN += (dt / FETCH_MS) * VISIBLE;
+        if (fetchN >= VISIBLE) {
+          fetchN = VISIBLE;
+          phase = 'scan';
+          els.status.innerHTML = 'Decompressing and scanning every line of every chunk for <code>"error"</code>…';
+        }
+      } else if (phase === 'scan') {
+        scanN += (dt / SCAN_MS) * VISIBLE;
+        if (scanN >= VISIBLE) { scanN = VISIBLE; finish(); }
+      } else {
+        loop.stop();
+        return;
+      }
+      draw();
+      counters();
+    });
+
+    function finish() {
+      phase = 'done';
+      loop.stop();
+      draw();
+      counters();
+      els.status.innerHTML = 'Done. <b>' + (TOTAL - MATCH_TOTAL).toLocaleString() +
+        ' of ' + TOTAL.toLocaleString() + ' chunks (98%)</b> were fetched, decompressed and ' +
+        'scanned for <em>nothing</em>. Only <b style="color:' + C.orange + '">' + MATCH_TOTAL +
+        ' chunks</b> contained "error" — and the index had no way to know which ones.';
+    }
+
+    function run() {
+      if (!built) return;
+      loop.stop();
+      fetchN = 0; scanN = 0;
+      if (S.reducedMotion()) {
+        fetchN = VISIBLE; scanN = VISIBLE;
+        finish();
+        return;
+      }
+      phase = 'fetch';
+      els.status.innerHTML = 'Index lookup returned <b>' + TOTAL.toLocaleString() +
+        ' chunk refs</b> (every nginx chunk). Fetching ALL of them from S3…';
+      loop.start();
+    }
+
+    function reset() {
+      loop.stop();
+      phase = 'idle';
+      fetchN = 0; scanN = 0;
+      draw();
+      counters();
+      els.status.innerHTML = 'Query: <code>{app="nginx"} |= "error"</code> — ' +
+        TOTAL.toLocaleString() + ' candidate chunks. Press <b>Run query</b>.';
+    }
+
+    document.getElementById('p4-run').addEventListener('click', run);
+    document.getElementById('p4-reset').addEventListener('click', reset);
+
+    S.onVisible(card, {
+      enter: () => {
+        if (!built) { layout(); built = true; reset(); }
+        if (!ranOnce) { ranOnce = true; run(); }       // demo once on first view
+        else if (phase === 'fetch' || phase === 'scan') loop.start();
+      },
+      exit: () => { loop.stop(); }
+    });
+
+    return true;
+  })();
+
+  // --- Section P5: High-cardinality index size simulator ---
+  // Source: https://grafana.com/docs/loki/latest/get-started/labels/ — every unique
+  // label combination = a new stream + new index entries; high-cardinality labels
+  // (ids, traces) are the canonical anti-pattern in the BoltDB era.
+  const P5_CARDINALITY = (() => {
+    const S = window.LokiShared, C = S.COLORS;
+    const card = document.getElementById('problem-5');
+    if (!card) return null;
+
+    const STOPS = [10, 100, 1000, 10000, 100000, 1000000];
+    const BYTES_PER_SERIES_PER_DAY = 1500; // ~1.5 KB: label keys + chunk-ref entries per
+                                           // active series per day (illustrative model of
+                                           // BoltDB schema rows; varies with label lengths)
+    const ENTRIES_PER_SERIES = 3;          // series row + label rows + chunk-ref rows (simplified)
+
+    const slider = document.getElementById('p5-card');
+    const out = document.getElementById('p5-card-out');
+    const els = {
+      entries: document.getElementById('p5-entries'),
+      size: document.getElementById('p5-size'),
+      streams: document.getElementById('p5-streams'),
+      chunks: document.getElementById('p5-chunks'),
+      status: document.getElementById('p5-status')
+    };
+    let chart = null;
+
+    const fmtNum = (n) => n >= 1e6 ? (n / 1e6) + 'M' : (n >= 1e3 ? (n / 1e3) + 'K' : String(n));
+    function fmtBytes(mb) {
+      if (mb >= 1024) return (mb / 1024).toFixed(1) + ' GB';
+      if (mb >= 1) return mb.toFixed(mb >= 100 ? 0 : 1) + ' MB';
+      return (mb * 1024).toFixed(0) + ' KB';
+    }
+    const sizeMb = (v) => (v * BYTES_PER_SERIES_PER_DAY) / (1024 * 1024);
+
+    function zoneColor(v) {
+      if (v <= 1000) return C.green;     // tolerable
+      if (v <= 10000) return C.warn;     // index strain
+      return C.error;                    // index death
+    }
+
+    function makeChart() {
+      const ctx = document.getElementById('p5-chart');
+      if (!ctx || !window.Chart || chart) return;
+      chart = new Chart(ctx, {
+        type: 'bar',
+        data: {
+          labels: STOPS.map(fmtNum),
+          datasets: [{
+            label: 'est. index growth per day',
+            data: STOPS.map((v) => Math.max(sizeMb(v), 0.01)),
+            backgroundColor: STOPS.map((v) => zoneColor(v) + '55'),
+            borderColor: STOPS.map(zoneColor),
+            borderWidth: STOPS.map(() => 1)
+          }]
+        },
+        options: {
+          animation: { duration: S.isMobile() ? 0 : 450 },
+          responsive: true,
+          maintainAspectRatio: false,
+          scales: {
+            x: { title: { display: true, text: 'unique values for the label' }, grid: { display: false } },
+            y: {
+              type: 'logarithmic',
+              title: { display: true, text: 'index growth / day (MB, log)' },
+              grid: { color: C.border }
+            }
+          },
+          plugins: {
+            legend: { display: false },
+            tooltip: { callbacks: { label: (t) => fmtBytes(t.parsed.y) + ' of index per day' } }
+          }
+        }
+      });
+    }
+
+    function render() {
+      const idx = +slider.value;
+      const v = STOPS[idx];
+      out.value = fmtNum(v);
+      const mb = sizeMb(v);
+      els.entries.textContent = fmtNum(v * ENTRIES_PER_SERIES);
+      els.size.textContent = fmtBytes(mb);
+      els.streams.textContent = fmtNum(v);
+      els.chunks.textContent = '≥ ' + fmtNum(v);
+
+      let msg;
+      if (v <= 100) {
+        msg = '<b style="color:' + C.green + '">Healthy.</b> ' + fmtNum(v) +
+          ' values is what labels are FOR — think <code>env</code>, <code>region</code>, <code>app</code>. ' +
+          'The index barely notices.';
+      } else if (v <= 1000) {
+        msg = '<b style="color:' + C.green + '">Still fine.</b> A 1,000-value label (say, ' +
+          '<code>pod</code> in a big namespace) is workable — but you can feel the slope starting.';
+      } else if (v <= 10000) {
+        msg = '<b style="color:' + C.warn + '">Strain.</b> Tens of thousands of B-tree keys for one label. ' +
+          'Compaction takes longer, every per-ingester file balloons, queries touching this label slow down.';
+      } else if (v <= 100000) {
+        msg = '<b style="color:' + C.warn + '">Danger zone.</b> 100K streams from a single label — ' +
+          'this is <code>user_id</code> territory. 100K mostly-empty chunks flushed per cycle, index in the hundreds of MB per day.';
+      } else {
+        msg = '<b style="color:' + C.error + '">Index death.</b> 1 million trace IDs = 1 million B-tree entries = ' +
+          '~' + fmtBytes(mb) + ' of index per day. Files grow into the gigabytes; query performance collapses. ' +
+          'And remember: the alternative was NOT indexing it — and paying full linear scans at query time. No middle ground.';
+      }
+      els.status.innerHTML = msg;
+
+      if (chart) {
+        chart.data.datasets[0].borderWidth = STOPS.map((_, i) => (i === idx ? 3 : 1));
+        chart.data.datasets[0].backgroundColor = STOPS.map((s, i) =>
+          zoneColor(s) + (i === idx ? '99' : '40'));
+        chart.update();
+      }
+    }
+
+    slider.addEventListener('input', render);
+
+    S.onVisible(card, {
+      enter: () => { makeChart(); render(); }
+    });
+
+    return true;
+  })();
+  </script>
+</body>
+</html>

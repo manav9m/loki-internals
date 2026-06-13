@@ -1,0 +1,1192 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Ch 7: Loki 3.x Architecture — Loki, Inside Out</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="./styles.css">
+  <!-- CDN libs used by THIS chapter only -->
+  <script src="https://cdn.jsdelivr.net/npm/d3@7/dist/d3.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4/dist/chart.umd.min.js"></script>
+  <script src="https://unpkg.com/@popperjs/core@2/dist/umd/popper.min.js"></script>
+  <script src="https://unpkg.com/tippy.js@6/dist/tippy-bundle.umd.min.js"></script>
+  <style>
+    /* ---------- chapter-specific styles ---------- */
+
+    /* changed-vs-same grid */
+    .delta-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 0.7rem; }
+    .delta-card {
+      display: flex; gap: 0.7rem; align-items: flex-start;
+      border: 1px solid var(--border); border-radius: var(--radius-sm);
+      background: var(--surface); padding: 0.7rem 0.9rem;
+    }
+    .delta-card .d-badge {
+      font-family: var(--font-mono); font-size: 0.95rem; flex: none;
+      width: 30px; height: 30px; border-radius: 50%;
+      display: inline-flex; align-items: center; justify-content: center;
+      border: 1px solid var(--border);
+    }
+    .delta-card.same .d-badge { color: var(--accent-green); border-color: var(--accent-green); }
+    .delta-card.evolved .d-badge { color: var(--accent-orange); border-color: var(--accent-orange); }
+    .delta-card.new .d-badge { color: var(--accent-blue); border-color: var(--accent-blue); }
+    .delta-card h4 { margin: 0 0 0.15rem; font-family: var(--font-display); font-size: 0.92rem; }
+    .delta-card p { margin: 0; font-size: 0.8rem; color: var(--text-secondary); line-height: 1.5; }
+    .delta-legend { display: flex; gap: 1.2rem; flex-wrap: wrap; font-family: var(--font-mono); font-size: 0.76rem; color: var(--text-secondary); margin: 0.6rem 0 1rem; }
+
+    /* stepper diagrams (shared look with ch3) */
+    .step-counter { font-family: var(--font-mono); font-size: 0.8rem; color: var(--text-muted); margin-left: auto; }
+    .edge { stroke: var(--border); stroke-width: 1.5; fill: none; }
+    .edge.active { stroke: var(--accent-orange); stroke-width: 2; }
+    .substep { font-family: var(--font-mono); font-size: 0.8rem; padding: 0.25rem 0; color: var(--text-secondary); }
+    .substep .ok { color: var(--accent-green); }
+    .panel-title { font-family: var(--font-display); font-weight: 600; font-size: 0.95rem; margin-bottom: 0.4rem; color: var(--text-primary); }
+    .legend { display: flex; gap: 1rem; flex-wrap: wrap; font-family: var(--font-mono); font-size: 0.75rem; color: var(--text-secondary); margin-top: 0.5rem; }
+    .legend span::before { content: '●'; margin-right: 0.3rem; }
+    .legend .l-orange::before { color: var(--accent-orange); }
+    .legend .l-green::before { color: var(--accent-green); }
+    .legend .l-blue::before { color: var(--accent-blue); }
+
+    /* dynamic sharding */
+    .shard-split { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; }
+    @media (max-width: 880px) { .shard-split { grid-template-columns: 1fr; } }
+    .shard-panel { border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-raised); padding: 0.9rem 1rem; }
+    .shard-panel h4 { margin: 0 0 0.1rem; font-family: var(--font-display); font-size: 0.95rem; }
+    .shard-panel .sub { font-family: var(--font-mono); font-size: 0.72rem; margin: 0 0 0.6rem; }
+    .sp-static h4, .sp-static .sub { color: var(--accent-purple); }
+    .sp-dyn h4, .sp-dyn .sub { color: var(--accent-green); }
+    .shard-cells { display: flex; flex-wrap: wrap; gap: 4px; margin: 0.5rem 0; min-height: 40px; }
+    .s-cell {
+      font-family: var(--font-mono); font-size: 0.62rem;
+      min-width: 36px; height: 30px; border-radius: 4px;
+      display: inline-flex; align-items: center; justify-content: center;
+      border: 1px solid var(--border); background: var(--surface); color: var(--text-secondary);
+    }
+    .s-cell.empty { opacity: 0.35; border-style: dashed; }
+    .s-cell.oom { border-color: var(--error); color: var(--error); }
+    .s-cell.dyn { border-color: var(--accent-green); color: var(--accent-green); }
+    .shard-msg { font-family: var(--font-mono); font-size: 0.78rem; min-height: 3em; margin-top: 0.4rem; }
+    .dialogue { list-style: none; padding: 0; margin: 0.6rem 0 0; font-family: var(--font-mono); font-size: 0.78rem; }
+    .dialogue li { opacity: 0; transform: translateY(5px); transition: opacity 0.3s, transform 0.3s; padding: 0.16rem 0; color: var(--text-secondary); }
+    .dialogue li.shown { opacity: 1; transform: none; }
+    .chart-box { position: relative; width: 100%; height: 260px; }
+    .chart-box > canvas { max-height: 100%; }
+    @media (max-width: 767px) { .chart-box { height: 210px; } }
+
+    /* Lab 2 (mirrors Lab 1 styling) */
+    .lab-grid { display: grid; grid-template-columns: 1fr 1.05fr 1.3fr; gap: 1rem; align-items: start; }
+    @media (max-width: 980px) { .lab-grid { grid-template-columns: 1fr; } }
+    .lab-panel h3 { margin-top: 0; font-size: 1.05rem; }
+    .lab-panel .panel-kicker { font-family: var(--font-mono); font-size: 0.72rem; color: var(--text-muted); margin: 0 0 0.8rem; }
+    #lab-logs { width: 100%; resize: vertical; font-size: 0.78rem; line-height: 1.5; }
+    .lab-label-add { display: flex; gap: 0.4rem; margin: 0.5rem 0 0.8rem; }
+    .lab-label-add input { flex: 1; min-width: 0; width: 30%; }
+    .lab-tabs { display: flex; gap: 0.4rem; margin-bottom: 0.7rem; flex-wrap: wrap; }
+    .lab-tab {
+      min-height: 44px; padding: 0.4rem 0.9rem;
+      border: 1px solid var(--border); background: var(--surface-raised);
+      color: var(--text-secondary); border-radius: var(--radius-sm);
+      font-family: var(--font-display); font-weight: 600; font-size: 0.85rem; cursor: pointer;
+    }
+    .lab-tab[aria-selected="true"] { color: var(--accent-green); border-color: var(--accent-green); }
+    .idx-scroll { max-height: 430px; overflow: auto; }
+    .idx-file-title { font-family: var(--font-mono); font-size: 0.76rem; color: var(--accent-orange); margin: 0.8rem 0 0.25rem; }
+    .idx-file-title.frozen { color: var(--accent-green); }
+    .mini-table { width: 100%; border-collapse: collapse; font-family: var(--font-mono); font-size: 0.7rem; }
+    .mini-table th { font-family: var(--font-display); font-size: 0.62rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-secondary); }
+    .mini-table td, .mini-table th { border: 1px solid var(--border); padding: 0.25rem 0.45rem; text-align: left; word-break: break-all; }
+    .chunkmeta { color: var(--accent-green); }
+    .exec-log { list-style: none; padding: 0; margin: 1rem 0 0; font-family: var(--font-mono); font-size: 0.82rem; }
+    .exec-log li { opacity: 0; transform: translateY(6px); transition: opacity 0.35s, transform 0.35s; padding: 0.15rem 0; color: var(--text-secondary); }
+    .exec-log li.shown { opacity: 1; transform: none; }
+    .exec-log li .ok { color: var(--accent-green); }
+    .hl-match { background: rgba(249, 115, 22, 0.22); color: var(--accent-orange); border-radius: 3px; padding: 0 0.12em; }
+    .q-stats { display: flex; flex-wrap: wrap; gap: 0.4rem; margin: 0.9rem 0 0; }
+    #lab-arch svg { width: 100%; height: auto; }
+    .stat-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0.6rem; }
+    .stat-box { background: var(--surface-raised); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 0.6rem 0.8rem; }
+    .stat-box .stat-num { font-family: var(--font-mono); font-size: 1.25rem; color: var(--accent-green); }
+    .stat-box .stat-name { font-family: var(--font-display); font-size: 0.66rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.07em; color: var(--text-secondary); }
+    .cmp-table td:nth-child(2) { color: var(--accent-purple); }
+    .cmp-table td:nth-child(3) { color: var(--accent-green); }
+  </style>
+</head>
+<body data-chapter="7">
+  <div id="site-nav"></div>
+  <main class="container">
+    <div class="page-nav" data-page-nav></div>
+
+    <header class="chapter-header">
+      <p class="chapter-kicker">Chapter 7 of 10</p>
+      <h1>Loki 3.x Architecture — <span class="era-3x">The TSDB Era</span></h1>
+      <p class="lead">
+        Loki 3.x is not a rewrite — it's the same pipeline you mastered in Chapter 3 with a new
+        index engine in its heart. This chapter shows exactly <strong>what changed, what stayed the
+        same</strong>, how the write path now builds a <strong class="era-3x">TSDB head</strong>,
+        and the payoff that justifies the whole migration: <strong>Dynamic Query Sharding</strong>.
+      </p>
+      <p>
+        <span class="chip green">Loki 3.x · TSDB era</span>
+        <span class="chip orange">animated write path</span>
+        <span class="chip blue">1 full simulation lab</span>
+      </p>
+    </header>
+
+    <!-- ==================== SECTION 1: WHAT CHANGED ==================== -->
+    <section class="section reveal" id="delta" aria-labelledby="delta-heading">
+      <h2 id="delta-heading">1 · What changed vs what stayed the same</h2>
+      <p>
+        Every component from the 2.x diagram is still here. Most are untouched — that was the point
+        of swapping only the index layer.
+      </p>
+      <div class="delta-legend">
+        <span style="color:var(--accent-green)">✓ unchanged</span>
+        <span style="color:var(--accent-orange)">~ evolved</span>
+        <span style="color:var(--accent-blue)">★ new in 3.x (experimental)</span>
+      </div>
+      <div class="delta-grid" id="delta-grid"></div>
+      <div class="callout warn" style="margin-top:1.2rem">
+        <div class="callout-title">Bloom component history</div>
+        Loki 3.0 shipped a <strong>Bloom Compactor</strong> alongside the Bloom Gateway. In Loki 3.3
+        the Bloom Compactor was <strong>removed</strong> and replaced by the Bloom Planner + Bloom
+        Builder split, enabling more efficient distributed bloom construction. All bloom components
+        remain experimental. Chapter 8 explains what they actually do.
+        <span class="badge-source">Source: grafana.com/docs/loki/latest/release-notes/v3-3/</span>
+      </div>
+    </section>
+
+    <!-- ==================== SECTION 2: WRITE PATH 3.x ==================== -->
+    <section class="section reveal" id="writepath" aria-labelledby="wp-heading">
+      <h2 id="wp-heading">2 · The 3.x write path — TSDB head instead of BoltDB file</h2>
+      <p>
+        Same hexagons as Chapter 3 — watch for the two highlighted differences: the Distributor's
+        stricter validation, and the Ingester writing index entries to an in-memory
+        <strong class="era-3x">TSDB head</strong> that periodically freezes into an immutable block.
+      </p>
+      <div class="viz">
+        <div class="viz-controls">
+          <button class="btn btn-primary" id="wp-play" aria-label="Play write path animation">▶ Play</button>
+          <button class="btn" id="wp-pause" aria-label="Pause animation">⏸ Pause</button>
+          <button class="btn" id="wp-next" aria-label="Advance one step">Step ▸</button>
+          <button class="btn btn-ghost" id="wp-reset" aria-label="Reset animation">↺ Reset</button>
+          <span class="step-counter" id="wp-counter">Step 0 / 7</span>
+        </div>
+        <svg id="wp-svg" viewBox="0 0 900 430" role="img" aria-label="Animated Loki 3.x write path: Alloy sends a log stream to the Distributor, which replicates to three Ingesters; chunks flush to object storage while index entries build an in-memory TSDB head that freezes into an immutable block."></svg>
+        <div class="legend"><span class="l-orange">data in motion</span><span class="l-green">Loki 3.x / TSDB</span><span class="l-blue">structured metadata (Ch 8)</span></div>
+        <div class="explain-panel" id="wp-panel"><span class="text-muted">Press ▶ Play (or Step ▸) to push one log stream through Loki 3.x.</span></div>
+      </div>
+    </section>
+
+    <!-- ==================== SECTION 3: DYNAMIC SHARDING ==================== -->
+    <section class="section reveal" id="sharding" aria-labelledby="ds-heading">
+      <h2 id="ds-heading">3 · Dynamic Query Sharding — the centerpiece</h2>
+      <p>
+        In Chapter 5 you saw static sharding waste work on small queries and starve big ones.
+        Here is the same scenario with both planners side by side. Drag the sliders — the left side
+        <em>cannot react</em>; the right side resizes itself to the data.
+      </p>
+      <div class="viz">
+        <div class="viz-controls" style="gap:1.2rem">
+          <div>
+            <label class="label" for="ds-range">query time range</label><br>
+            <input type="range" id="ds-range" min="0" max="5" step="1" value="2" aria-label="Query time range">
+            <span class="step-counter" id="ds-range-out" style="margin-left:0.4rem"></span>
+          </div>
+          <div>
+            <label class="label" for="ds-density">data matched per day</label><br>
+            <input type="range" id="ds-density" min="0" max="2" step="1" value="1" aria-label="Data volume matched by the query per day">
+            <span class="step-counter" id="ds-density-out" style="margin-left:0.4rem"></span>
+          </div>
+        </div>
+        <div class="shard-split">
+          <div class="shard-panel sp-static">
+            <h4>Loki 2.x — static sharding</h4>
+            <p class="sub">query_shards: 16 (hardcoded in config)</p>
+            <div class="shard-cells" id="ds-static-cells" aria-hidden="true"></div>
+            <div class="shard-msg" id="ds-static-msg" aria-live="polite"></div>
+          </div>
+          <div class="shard-panel sp-dyn">
+            <h4>Loki 3.x — dynamic sharding</h4>
+            <p class="sub">target ≈ 500 MB per shard, computed per query</p>
+            <ol class="dialogue" id="ds-dialogue" aria-label="Query Frontend and Index Gateway dialogue"></ol>
+            <div class="shard-cells" id="ds-dyn-cells" aria-hidden="true"></div>
+            <div class="shard-msg" id="ds-dyn-msg" aria-live="polite"></div>
+          </div>
+        </div>
+        <h3 style="margin-top:1.6rem">Shards vs data volume — the planning function</h3>
+        <div class="chart-box"><canvas id="ds-chart" role="img" aria-label="Log-log chart showing dynamic shard count growing linearly with query data volume, against the flat static line of 16 shards. A marker shows the currently selected query."></canvas></div>
+        <p class="viz-caption">
+          The green line is just <code>ceil(bytes / 500MB)</code> — linear in data volume. The purple
+          line is the 2.x config constant. The orange dot is your current slider position.
+        </p>
+      </div>
+      <div class="callout era3">
+        <div class="callout-title">Why only TSDB can do this</div>
+        Dynamic Query Sharding is only possible because TSDB stores <strong>chunk size and line
+        count in the index</strong> (Chapter 6). The Query Frontend asks the Index Gateway "how many
+        bytes does this query touch?" and gets an answer in milliseconds — no chunk data is fetched.
+        BoltDB chunk references were bare pointers with no size information, so 2.x had nothing to
+        plan with.
+        <span class="badge-source">Source: grafana.com/docs/loki/latest/operations/storage/tsdb/ — Dynamic Query Sharding</span>
+      </div>
+    </section>
+
+    <!-- ==================== SECTION 4: LAB 2 ==================== -->
+    <section class="section reveal" id="lab2" aria-labelledby="lab-heading">
+      <h2 id="lab-heading">4 · Lab 2 — Simulate a Loki 3.x write &amp; query</h2>
+      <p>
+        The same lab as Chapter 4 — but the engine underneath is now TSDB. Send logs, watch the
+        head build posting lists, freeze it into a block, then query and compare the execution
+        trace against the BoltDB run from Lab 1.
+        <strong>All state is in-memory JavaScript — nothing leaves your browser.</strong>
+      </p>
+      <div class="callout insight">
+        <div class="callout-title">Simplified on purpose</div>
+        This lab flushes a chunk per <em>Send</em> and lets you freeze the head manually. Real Loki
+        holds the head in ingester memory, ships TSDB files periodically, and the Compactor merges
+        them into per-day blocks — same mechanism, sped-up clocks.
+      </div>
+
+      <div class="lab-grid">
+        <!-- Panel A -->
+        <div class="card lab-panel" id="panel-app">
+          <h3>A · Your Application</h3>
+          <p class="panel-kicker">the client side: log lines + labels</p>
+          <label class="label" for="lab-logs">Log lines (one per line)</label>
+          <textarea id="lab-logs" rows="8" aria-label="Log lines to send to Loki" spellcheck="false"></textarea>
+          <div class="label" style="margin-top:0.7rem;">Stream labels</div>
+          <div id="lab-label-chips" aria-live="polite"></div>
+          <div class="lab-label-add">
+            <input type="text" id="lab-label-k" placeholder="key" aria-label="New label key">
+            <input type="text" id="lab-label-v" placeholder="value" aria-label="New label value">
+            <button class="btn" id="lab-label-addbtn" aria-label="Add label">+&nbsp;Add</button>
+          </div>
+          <button class="btn btn-primary" id="lab-send" aria-label="Send logs to Loki" style="width:100%;">Send to Loki &#9654;</button>
+          <div class="viz-caption" id="lab-send-msg" aria-live="polite"></div>
+        </div>
+
+        <!-- Panel B -->
+        <div class="card lab-panel" id="panel-internals">
+          <h3>B · Loki Internals</h3>
+          <p class="panel-kicker">write path · replication_factor = 3 · TSDB head</p>
+          <div id="lab-arch"></div>
+          <p class="viz-caption" id="lab-arch-msg" aria-live="polite">
+            Press <em>Send to Loki</em>: Distributor &rarr; 3 Ingesters &rarr; chunk flush to storage,
+            index entry appended to the in-memory TSDB head.
+          </p>
+        </div>
+
+        <!-- Panel C -->
+        <div class="card lab-panel" id="panel-storage">
+          <h3>C · Storage Inspector</h3>
+          <p class="panel-kicker">the TSDB index + object storage</p>
+          <div class="lab-tabs" role="tablist" aria-label="Storage inspector tabs">
+            <button class="lab-tab" id="tab-btn-index" role="tab" aria-selected="true" aria-controls="lab-tab-index">Index</button>
+            <button class="lab-tab" id="tab-btn-chunks" role="tab" aria-selected="false" aria-controls="lab-tab-chunks">Chunks</button>
+            <button class="lab-tab" id="tab-btn-stats" role="tab" aria-selected="false" aria-controls="lab-tab-stats">Stats</button>
+          </div>
+          <div id="lab-tab-index" role="tabpanel" aria-label="TSDB index">
+            <div class="viz-controls" style="margin:0 0 0.4rem;">
+              <button class="btn hidden" id="lab-freeze" aria-label="Freeze the TSDB head into an immutable block">❄ Freeze head → block</button>
+            </div>
+            <div class="idx-scroll" id="lab-index-view"></div>
+          </div>
+          <div id="lab-tab-chunks" role="tabpanel" class="hidden" aria-label="Chunk files">
+            <div class="idx-scroll" id="lab-chunks-view"></div>
+          </div>
+          <div id="lab-tab-stats" role="tabpanel" class="hidden" aria-label="Storage statistics">
+            <div class="stat-grid" id="lab-stats-view"></div>
+            <p class="viz-caption">Compressed sizes approximate a snappy-like ratio. Replica chunks are deduplicated by checksum, exactly as in Lab 1 — the difference is all in the index.</p>
+          </div>
+        </div>
+      </div>
+
+      <!-- Query section -->
+      <div class="card" id="lab-query" style="margin-top:1rem;">
+        <h3 style="margin-top:0;">Query your data <span class="chip blue" style="vertical-align:middle;">read path</span></h3>
+        <div class="label">1 · Pick label matchers (click to toggle)</div>
+        <div id="q-chips" aria-live="polite"><span class="text-muted" style="font-size:0.85rem;">Send some logs first — matchers appear here.</span></div>
+        <div class="label" style="margin-top:0.8rem;"><label for="q-filter">2 · Line filter — <code>|= "…"</code> (contains, optional)</label></div>
+        <input type="text" id="q-filter" value="error" aria-label="Line filter text" style="max-width:280px;">
+        <p style="margin:0.7rem 0 0.4rem;">LogQL: <code id="q-string">{}</code></p>
+        <div class="viz-controls">
+          <button class="btn btn-primary" id="q-exec" aria-label="Execute the query">Execute Query &#9656;</button>
+          <label class="chip clickable" style="min-height:44px;display:inline-flex;align-items:center;gap:0.4rem">
+            <input type="checkbox" id="q-compare" aria-label="Compare execution with the BoltDB engine from Lab 1" style="min-height:auto;accent-color:var(--accent-orange)">
+            Compare with Lab 1 (BoltDB)
+          </label>
+          <button class="btn btn-ghost" id="lab-reset" aria-label="Reset the entire lab">Reset lab</button>
+        </div>
+        <ol class="exec-log" id="q-log" aria-label="Query execution log" aria-live="polite"></ol>
+        <div class="q-stats hidden" id="q-stats" aria-live="polite"></div>
+        <div class="table-wrap" id="q-compare-wrap"></div>
+        <div class="table-wrap">
+          <table class="data-table hidden" id="q-results">
+            <thead><tr><th>#</th><th>Timestamp</th><th>Log line</th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== WRAP-UP ==================== -->
+    <section class="section reveal" aria-label="Chapter wrap-up">
+      <h2>What you now know</h2>
+      <div class="grid-3">
+        <div class="card">
+          <div class="label era-3x">The swap</div>
+          <p>3.x keeps the entire 2.x pipeline; only the index engine changed. Ingesters build an
+          in-memory TSDB head that freezes into immutable blocks — no more per-ingester BoltDB files.</p>
+        </div>
+        <div class="card">
+          <div class="label data-active">The payoff</div>
+          <p>Because the index knows every chunk's size, the Query Frontend plans
+          <code>ceil(bytes / 500MB)</code> shards per query — 1 shard for tiny queries, 200 for
+          huge ones, automatically.</p>
+        </div>
+        <div class="card">
+          <div class="label path-read">What's next</div>
+          <p>The new index also unlocked new <em>features</em>: Structured Metadata, native OTLP
+          ingestion, and Bloom filters. That's Chapter 8.</p>
+        </div>
+      </div>
+    </section>
+
+    <div class="page-nav" data-page-nav></div>
+  </main>
+  <div id="site-footer"></div>
+  <script src="./nav.js"></script>
+  <script>
+  // ============================================================
+  // CHAPTER 7 — Loki 3.x Architecture (TSDB Era)
+  // ============================================================
+  // Source: https://grafana.com/docs/loki/latest/operations/storage/tsdb/
+  // Source: https://grafana.com/docs/loki/latest/setup/upgrade/#300 (15-label limit)
+  'use strict';
+  var S = window.LokiShared, C = S.COLORS, RM = S.reducedMotion();
+  function dur(ms) { return RM ? 0 : ms; }
+  function el(id) { return document.getElementById(id); }
+  function esc(s) {
+    return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }
+  function fnv32(str) {
+    var h = 0x811c9dc5;
+    for (var i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619) >>> 0; }
+    return h >>> 0;
+  }
+
+  // ============================================================
+  // --- Section A: changed-vs-same component grid ---
+  // ============================================================
+  (function () {
+    var ITEMS = [
+      ['Promtail / Alloy', 'same', 'Same agent, same push protocol.'],
+      ['Gateway / Nginx', 'same', 'Same routing front door.'],
+      ['Distributor', 'evolved', 'Stricter validation: max 15 labels per stream, down from 30 in 2.x.'],
+      ['Ingester', 'evolved', 'Writes index entries to an in-memory TSDB head instead of a BoltDB file. Chunks, WAL, flush triggers: unchanged.'],
+      ['Querier', 'same', 'Same role — just faster, thanks to the TSDB index.'],
+      ['Query Frontend', 'evolved', 'Upgraded: now performs Dynamic Query Sharding using index metadata.'],
+      ['Query Scheduler', 'same', 'Same queue, same pull-based dispatch.'],
+      ['Compactor', 'evolved', 'Now manages TSDB blocks + retention instead of merging BoltDB files.'],
+      ['Index Gateway', 'evolved', 'Serves the TSDB-format index instead of BoltDB files.'],
+      ['Ruler', 'same', 'Same rule evaluation, same remote-evaluation mode.'],
+      ['Bloom Gateway', 'new', 'New in 3.0 (experimental) — answers "does chunk X contain value Y?" so queriers can skip chunks.'],
+      ['Bloom Planner', 'new', 'New in 3.3 (experimental) — plans which chunks need bloom filters built or refreshed.'],
+      ['Bloom Builder', 'new', 'New in 3.3 (experimental) — builds bloom blocks and uploads them to object storage.']
+    ];
+    var BADGE = { same: '✓', evolved: '~', new: '★' };
+    el('delta-grid').innerHTML = ITEMS.map(function (it) {
+      return '<div class="delta-card ' + it[1] + ' reveal">' +
+        '<span class="d-badge" aria-label="' + it[1] + '">' + BADGE[it[1]] + '</span>' +
+        '<div><h4>' + it[0] + '</h4><p>' + it[2] + '</p></div></div>';
+    }).join('');
+    S.onVisible('.delta-card.reveal', { enter: function (e) { e.classList.add('visible'); }, once: true, threshold: 0.05 });
+  })();
+
+  // ============================================================
+  // --- Section B: 3.x write path stepper diagram ---
+  // (same stepper mechanics as Chapter 3, TSDB-era visuals)
+  // ============================================================
+  (function () {
+    var HEX_R = 46;
+    var playing = false, current = 0, timer = null;
+    var N, svg, headLines = 0;
+
+    var TIP_DIST = 'Role: entry point for all writes (unchanged)\n3.x change: max 15 labels/stream (was 30)\nStill stateless, still FNV32 + hash ring + quorum\nSource: grafana.com/docs/loki/latest/setup/upgrade/#300';
+    var TIP_ING = 'Role: in-memory chunks + WAL (unchanged)\n3.x change: index entries go to an in-memory TSDB HEAD\nHead = mutable symbols/series/postings being built live\nPeriodically compacted into an immutable TSDB block\nSource: grafana.com/docs/loki/latest/operations/storage/tsdb/';
+    var TIP_TSDB = 'TSDB head → block lifecycle:\nhead (mutable, in-memory) → frozen → immutable block file\nBlock ships to object storage; Compactor merges blocks per day\nEvery chunk ref carries byte size + line count\nSource: grafana.com/docs/loki/latest/operations/storage/tsdb/';
+
+    function drawHex(node) {
+      var g = svg.append('g').attr('data-id', node.id);
+      g.append('path').attr('d', S.hexPath(node.x, node.y, HEX_R))
+        .attr('class', 'hex-tile ' + (node.cls || 'hex-3x'));
+      node.label.split('\n').forEach(function (ln, i, arr) {
+        g.append('text').attr('class', 'hex-label-svg')
+          .attr('x', node.x).attr('y', node.y + (i - (arr.length - 1) / 2) * 13 + 4).text(ln);
+      });
+      if (node.sub) {
+        g.append('text').attr('class', 'hex-sublabel-svg')
+          .attr('x', node.x).attr('y', node.y + HEX_R + 14).text(node.sub);
+      }
+      if (node.tip && window.tippy) {
+        tippy(g.node(), {
+          content: '<pre style="margin:0;background:none;border:none;padding:0;white-space:pre-wrap">' + node.tip + '</pre>',
+          allowHTML: true, theme: 'loki', touch: ['hold', 300]
+        });
+      }
+    }
+    function drawEdge(a, b, id) {
+      svg.insert('line', ':first-child').attr('class', 'edge').attr('id', id)
+        .attr('x1', a.x).attr('y1', a.y).attr('x2', b.x).attr('y2', b.y);
+    }
+    function pulse(ids) {
+      svg.selectAll('.hex-tile').classed('hex-active', false);
+      ids.forEach(function (id) {
+        svg.select('[data-id="' + id + '"] .hex-tile').classed('hex-active', true);
+      });
+    }
+    function flyDot(a, b, opts, done) {
+      opts = opts || {};
+      var color = opts.color || C.orange, t = dur(opts.ms || 800);
+      var trail = svg.append('line').attr('class', 'flow-trail')
+        .attr('x1', a.x).attr('y1', a.y).attr('x2', a.x).attr('y2', a.y)
+        .attr('stroke', color).attr('stroke-width', 3);
+      var dot = svg.append('circle').attr('class', 'flow-dot')
+        .attr('r', opts.r || 7).attr('fill', color).attr('cx', a.x).attr('cy', a.y);
+      dot.transition().duration(t).ease(d3.easeCubicInOut)
+        .attr('cx', b.x).attr('cy', b.y)
+        .on('end', function () {
+          trail.transition().duration(dur(300)).attr('stroke-opacity', 0).remove();
+          dot.transition().duration(dur(250)).attr('opacity', 0).remove();
+          if (done) done();
+        });
+      trail.transition().duration(t).ease(d3.easeCubicInOut).attr('x2', b.x).attr('y2', b.y);
+    }
+
+    function build() {
+      d3.select('#wp-svg').selectAll('*').interrupt().remove();
+      svg = d3.select('#wp-svg');
+      headLines = 0;
+      N = {
+        alloy: { id: 'alloy', x: 85, y: 205, label: 'Alloy /\nPromtail', sub: 'agent ✓ same' },
+        dist: { id: 'dist', x: 270, y: 205, label: 'Distributor', sub: '15-label limit', tip: TIP_DIST },
+        ing1: { id: 'ing1', x: 480, y: 75, label: 'Ingester 1', tip: TIP_ING },
+        ing2: { id: 'ing2', x: 480, y: 205, label: 'Ingester 2', sub: 'TSDB head inside', tip: TIP_ING },
+        ing3: { id: 'ing3', x: 480, y: 335, label: 'Ingester 3', tip: TIP_ING },
+        tsdb: { id: 'tsdb', x: 660, y: 335, label: 'TSDB\nHead', sub: 'index · in-memory', tip: TIP_TSDB },
+        storage: { id: 'storage', x: 790, y: 130, label: 'Object\nStorage', sub: 'chunks + blocks' }
+      };
+      drawEdge(N.alloy, N.dist, 'e-ad');
+      drawEdge(N.dist, N.ing1, 'e-d1');
+      drawEdge(N.dist, N.ing2, 'e-d2');
+      drawEdge(N.dist, N.ing3, 'e-d3');
+      drawEdge(N.ing2, N.storage, 'e-is');
+      drawEdge(N.ing2, N.tsdb, 'e-it');
+      drawEdge(N.tsdb, N.storage, 'e-ts');
+      Object.keys(N).forEach(function (k) { drawHex(N[k]); });
+      // chunk-fill bar inside Ingester 2
+      svg.append('rect').attr('x', N.ing2.x - 26).attr('y', N.ing2.y + 16)
+        .attr('width', 52).attr('height', 7).attr('rx', 3).attr('fill', C.bg).attr('stroke', C.border);
+      svg.append('rect').attr('id', 'wp-bar').attr('x', N.ing2.x - 26).attr('y', N.ing2.y + 16)
+        .attr('width', 0).attr('height', 7).attr('rx', 3).attr('fill', C.orange);
+      // head posting-list readout under the TSDB hex
+      svg.append('g').attr('id', 'wp-head-lines');
+    }
+
+    function headAppend(text, color) {
+      var g = svg.select('#wp-head-lines');
+      g.append('text').attr('class', 'svg-text')
+        .attr('x', N.tsdb.x - 58).attr('y', 398 + headLines * 13)
+        .attr('font-size', 9.5).attr('fill', color || C.green).attr('opacity', 0).text(text)
+        .transition().duration(dur(350)).attr('opacity', 1);
+      headLines++;
+    }
+
+    var STEPS = [
+      {
+        title: 'Push arrives — stricter validation',
+        html: '<div class="substep mono">{app="nginx", env="prod"} + structured metadata <span class="chip blue" style="font-size:0.68rem;padding:0.1rem 0.5rem">traceID=abc123</span></div>' +
+          '<div class="substep">Validate: 2 labels ≤ <strong>15</strong> max <span class="ok">✓</span> <span class="text-muted">(2.x allowed 30 — 3.0 halved it to protect the index)</span></div>' +
+          '<div class="substep">Hash: FNV32(sorted labels) → ring lookup → Ingester 2 <span class="text-muted">(unchanged ✓)</span></div>' +
+          '<p style="margin:0.4rem 0 0">The blue chip is <em>structured metadata</em> — a new per-entry layer that travels with the log line but is NOT a label. Chapter 8 dissects it.</p>' +
+          '<span class="badge-source">Source: grafana.com/docs/loki/latest/setup/upgrade/#300</span>',
+        run: function (done) {
+          d3.select('#e-ad').classed('active', true);
+          pulse(['dist']);
+          flyDot(N.alloy, N.dist, { ms: 800 }, done);
+        }
+      },
+      {
+        title: 'Replication ×3 — unchanged',
+        html: '<p style="margin:0">Replication factor 3, quorum ⌈n/2⌉+1 — byte-for-byte the same machinery as 2.x. The write path\'s durability story did not change.</p>',
+        run: function (done) {
+          ['e-d1', 'e-d2', 'e-d3'].forEach(function (id) { d3.select('#' + id).classed('active', true); });
+          pulse(['ing1', 'ing2', 'ing3']);
+          var n = 0;
+          [N.ing1, N.ing2, N.ing3].forEach(function (t) {
+            flyDot(N.dist, t, { ms: 800 }, function () { if (++n === 3) done(); });
+          });
+        }
+      },
+      {
+        title: 'Inside the Ingester — chunk + WAL unchanged',
+        html: '<div class="substep">In-memory chunk fills <span class="text-muted">(watch the bar)</span> · WAL write <span class="text-muted">(unchanged ✓)</span></div>' +
+          '<div class="substep">Flush triggers: max_chunk_age 2h · chunk_target_size 1.5MB <span class="text-muted">(unchanged ✓)</span></div>' +
+          '<p style="margin:0.4rem 0 0">Everything about <em>log data</em> handling is identical to Chapter 3. The difference is entirely in what happens to the <em>index entry</em> — next step.</p>',
+        run: function (done) {
+          pulse(['ing2']);
+          d3.select('#wp-bar').transition().duration(dur(1100)).attr('width', 38).on('end', done);
+        }
+      },
+      {
+        title: 'Index write → TSDB head (the big change)',
+        html: '<div class="substep">2.x: index entry → local BoltDB file on disk</div>' +
+          '<div class="substep">3.x: index entry → <strong class="era-3x">in-memory TSDB head</strong>: symbols + series record + posting list, built live</div>' +
+          '<p style="margin:0.4rem 0 0">Watch the head below the hexagon: the posting list for this stream grows in real time. The head is immediately queryable — recent data needs no file round-trip at all.</p>' +
+          '<span class="badge-source">Source: grafana.com/docs/loki/latest/operations/storage/tsdb/</span>',
+        run: function (done) {
+          d3.select('#e-it').classed('active', true);
+          pulse(['tsdb']);
+          flyDot(N.ing2, N.tsdb, { ms: 700, color: C.green }, function () {
+            headAppend('symbols: app,nginx,env,prod → IDs 1-4');
+            setTimeout(function () { headAppend('series 7 → chunk c_0042'); }, dur(450));
+            setTimeout(function () { headAppend('app=nginx → [1,3,7+]  env=prod → [2,7+]'); done(); }, dur(900));
+          });
+        }
+      },
+      {
+        title: 'Chunk flush — index entry knows the size',
+        html: '<div class="substep">Chunk compressed: 128KB → 11KB (snappy) · uploaded <span class="text-muted">(unchanged ✓)</span></div>' +
+          '<div class="substep">Index entry records: <strong class="era-3x">chunk size = 11KB · line count = 412</strong> ← NEW</div>' +
+          '<p style="margin:0.4rem 0 0">That green metadata is the seed of Dynamic Query Sharding (next section). BoltDB stored a bare pointer; TSDB stores a pointer <em>plus a cost estimate</em>.</p>',
+        run: function (done) {
+          d3.select('#wp-bar').transition().duration(dur(450)).attr('width', 52)
+            .transition().duration(dur(450)).attr('width', 8).attr('fill', C.green)
+            .on('end', function () {
+              d3.select('#e-is').classed('active', true);
+              pulse(['ing2', 'storage']);
+              flyDot(N.ing2, N.storage, { ms: 900 }, function () {
+                headAppend('c_0042 meta: 11KB · 412 lines', C.warn);
+                done();
+              });
+            });
+        }
+      },
+      {
+        title: 'Head freezes → immutable TSDB block',
+        html: '<div class="substep">After max_chunk_age: head compacted into an <strong>immutable TSDB block</strong> and shipped to object storage</div>' +
+          '<div class="substep">Compactor later merges per-ingester blocks into one per day <span class="text-muted">(same merge story as Ch 4, far fewer files)</span></div>' +
+          '<p style="margin:0.4rem 0 0">Watch the head turn solid green — frozen. New writes start a fresh head; the block never changes again, which makes it perfectly cacheable.</p>',
+        run: function (done) {
+          pulse(['tsdb', 'storage']);
+          svg.select('[data-id="tsdb"] .hex-tile')
+            .transition().duration(dur(600)).style('fill', 'rgba(52,211,153,0.18)');
+          svg.select('#wp-head-lines').selectAll('text')
+            .transition().duration(dur(600)).attr('fill', C.green);
+          setTimeout(function () {
+            d3.select('#e-ts').classed('active', true);
+            flyDot(N.tsdb, N.storage, { ms: 900, color: C.green }, done);
+          }, dur(650));
+        }
+      },
+      {
+        title: 'Quorum acknowledged — unchanged',
+        html: '<p style="margin:0">As in 2.x, the client got its <span class="mono" style="color:var(--accent-green)">204</span> back at step 2 quorum time. Head building, flushing and block shipping all happened asynchronously. <strong>Same pipeline, new index engine — that\'s the whole 3.x story on the write side.</strong></p>',
+        run: function (done) {
+          pulse(['dist', 'alloy']);
+          flyDot(N.dist, N.alloy, { ms: 700, color: C.green }, done);
+        }
+      }
+    ];
+
+    function setPanel(html) { el('wp-panel').innerHTML = html; }
+    function setCounter() { el('wp-counter').textContent = 'Step ' + current + ' / ' + STEPS.length; }
+    function reset() {
+      playing = false;
+      if (timer) { clearTimeout(timer); timer = null; }
+      current = 0;
+      build();
+      setCounter();
+      setPanel('<span class="text-muted">Press ▶ Play (or Step ▸) to push one log stream through Loki 3.x.</span>');
+    }
+    function runStep(i, auto) {
+      if (i > STEPS.length) { playing = false; return; }
+      current = i; setCounter();
+      var st = STEPS[i - 1];
+      setPanel('<div class="panel-title">Step ' + i + ' — ' + st.title + '</div>' + st.html);
+      st.run(function () {
+        if (auto && playing && i < STEPS.length) {
+          timer = setTimeout(function () { runStep(i + 1, true); }, dur(950));
+        }
+        if (i === STEPS.length) playing = false;
+      });
+    }
+    el('wp-play').addEventListener('click', function () {
+      if (playing) return;
+      if (current >= STEPS.length) reset();
+      playing = true; runStep(current + 1, true);
+    });
+    el('wp-pause').addEventListener('click', function () {
+      playing = false; if (timer) { clearTimeout(timer); timer = null; }
+    });
+    el('wp-next').addEventListener('click', function () {
+      playing = false; if (timer) { clearTimeout(timer); timer = null; }
+      if (current >= STEPS.length) reset();
+      runStep(current + 1, false);
+    });
+    el('wp-reset').addEventListener('click', reset);
+    S.onVisible(el('writepath'), {
+      exit: function () { playing = false; if (timer) { clearTimeout(timer); timer = null; } }
+    });
+    reset();
+  })();
+
+  // ============================================================
+  // --- Section C: Dynamic Query Sharding split-screen ---
+  // Source: https://grafana.com/docs/loki/latest/operations/storage/tsdb/
+  // ============================================================
+  (function () {
+    var RANGES = [
+      { label: '5 minutes', days: 5 / 1440 },
+      { label: '1 hour', days: 1 / 24 },
+      { label: '6 hours', days: 0.25 },
+      { label: '1 day', days: 1 },
+      { label: '7 days', days: 7 },
+      { label: '30 days', days: 30 }
+    ];
+    var DENSITIES = [
+      { label: '~0.1 GB/day (one quiet app)', gb: 0.1 },
+      { label: '~1 GB/day (busy service)', gb: 1 },
+      { label: '~10 GB/day (whole namespace)', gb: 10 }
+    ];
+    var STATIC_SHARDS = 16;     // 2.x: period_config row_shards default
+    var TARGET_GB = 0.5;        // 3.x: ~500MB per shard target
+    var OOM_GB = 8;             // illustrative per-querier memory budget
+    var MAX_CELLS = S.isMobile() ? 32 : 64;
+
+    var rangeSl = el('ds-range'), densSl = el('ds-density');
+    var chart = null, dialogueTimers = [];
+
+    function fmtGB(gb) {
+      if (gb >= 1000) return (gb / 1000).toFixed(1) + ' TB';
+      if (gb >= 1) return (gb >= 10 ? gb.toFixed(0) : gb.toFixed(1)) + ' GB';
+      return Math.max(1, Math.round(gb * 1024)) + ' MB';
+    }
+
+    function render(animateDialogue) {
+      var r = RANGES[+rangeSl.value], d = DENSITIES[+densSl.value];
+      var gb = r.days * d.gb;
+      var dynShards = Math.max(1, Math.ceil(gb / TARGET_GB));
+      el('ds-range-out').textContent = r.label;
+      el('ds-density-out').textContent = d.label;
+
+      // LEFT: always 16 cells
+      var perStatic = gb / STATIC_SHARDS;
+      var cellsL = '';
+      for (var i = 0; i < STATIC_SHARDS; i++) {
+        var cls = 's-cell';
+        if (perStatic < 0.001) cls += ' empty';
+        if (perStatic > OOM_GB) cls += ' oom';
+        cellsL += '<span class="' + cls + '">' + fmtGB(perStatic) + '</span>';
+      }
+      el('ds-static-cells').innerHTML = cellsL;
+      var msgL;
+      if (perStatic < 0.001) {
+        msgL = '16 shards scheduled for ' + fmtGB(gb) + ' of data — nearly every shard is <b>pure overhead</b>: queued, dispatched, merged, for almost nothing.';
+      } else if (perStatic > OOM_GB) {
+        msgL = 'Each of the 16 shards must scan <b style="color:var(--error)">' + fmtGB(perStatic) + '</b> — querier OOM territory, and the config cannot add shards to help.';
+      } else {
+        msgL = '16 shards × ' + fmtGB(perStatic) + ' each. Tolerable — the config was tuned for queries of roughly this size, and only this size.';
+      }
+      el('ds-static-msg').innerHTML = msgL;
+
+      // RIGHT: dialogue + computed cells
+      dialogueTimers.forEach(clearTimeout); dialogueTimers = [];
+      var lines = [
+        '1 · Query Frontend → Index Gateway: "bytes for <span class="path-read">{app=\'nginx\'}</span> over ' + r.label + '?"',
+        '2 · Index Gateway reads <span class="chunkmeta">chunk size metadata</span> from the TSDB index — milliseconds, zero chunks fetched',
+        '3 · Answer: ≈ <b>' + fmtGB(gb) + '</b>',
+        '4 · Plan: ceil(' + fmtGB(gb) + ' / 500 MB) = <b style="color:var(--accent-green)">' + dynShards + ' shard' + (dynShards > 1 ? 's' : '') + '</b>'
+      ];
+      el('ds-dialogue').innerHTML = lines.map(function (l) { return '<li>' + l + '</li>'; }).join('');
+      var lis = el('ds-dialogue').querySelectorAll('li');
+      if (animateDialogue && !RM) {
+        lis.forEach(function (li, i) {
+          dialogueTimers.push(setTimeout(function () { li.classList.add('shown'); }, i * 320));
+        });
+      } else {
+        lis.forEach(function (li) { li.classList.add('shown'); });
+      }
+
+      var show = Math.min(dynShards, MAX_CELLS);
+      var per = gb / dynShards;
+      var cellsR = '';
+      for (var j = 0; j < show; j++) cellsR += '<span class="s-cell dyn">' + fmtGB(per) + '</span>';
+      el('ds-dyn-cells').innerHTML = cellsR;
+      el('ds-dyn-msg').innerHTML = (dynShards > show ? 'Showing ' + show + ' of ' + dynShards + ' shards. ' : '') +
+        dynShards + ' shard' + (dynShards > 1 ? 's' : '') + ' × ~' + fmtGB(per) +
+        ' each — right-sized every time. ' +
+        (dynShards === 1 ? 'No pointless parallelism for a tiny query.' : 'Scales up automatically; no config change, no OOM.');
+
+      updateChart(gb, dynShards);
+    }
+
+    function updateChart(curGb, curShards) {
+      if (!window.Chart) return;
+      var vols = [0.01, 0.05, 0.1, 0.5, 1, 5, 10, 50, 100, 300];
+      if (!chart) {
+        chart = new Chart(el('ds-chart'), {
+          type: 'line',
+          data: {
+            datasets: [
+              {
+                label: 'dynamic: ceil(bytes / 500MB)',
+                data: vols.map(function (v) { return { x: v, y: Math.max(1, Math.ceil(v / TARGET_GB)) }; }),
+                borderColor: C.green, backgroundColor: C.green, pointRadius: 0, borderWidth: 2, tension: 0
+              },
+              {
+                label: 'static: 16 (config constant)',
+                data: vols.map(function (v) { return { x: v, y: STATIC_SHARDS }; }),
+                borderColor: C.purple, backgroundColor: C.purple, borderDash: [6, 4], pointRadius: 0, borderWidth: 2
+              },
+              {
+                label: 'your query',
+                data: [{ x: curGb, y: curShards }],
+                borderColor: C.orange, backgroundColor: C.orange, pointRadius: 6, pointStyle: 'circle', showLine: false
+              }
+            ]
+          },
+          options: {
+            animation: { duration: S.isMobile() ? 0 : 350 },
+            responsive: true,
+            maintainAspectRatio: false,
+            scales: {
+              x: { type: 'logarithmic', title: { display: true, text: 'data the query touches (GB, log)' }, grid: { color: C.border } },
+              y: { type: 'logarithmic', title: { display: true, text: 'shards (log)' }, grid: { color: C.border } }
+            },
+            plugins: { legend: { labels: { boxWidth: 14 } } }
+          }
+        });
+      } else {
+        chart.data.datasets[2].data = [{ x: curGb, y: curShards }];
+        chart.update();
+      }
+    }
+
+    if (window.Chart) {
+      Chart.defaults.color = C.textSecondary;
+      Chart.defaults.borderColor = C.border;
+      Chart.defaults.font.family = "'JetBrains Mono', monospace";
+      Chart.defaults.font.size = 11;
+    }
+    rangeSl.addEventListener('input', function () { render(false); });
+    densSl.addEventListener('input', function () { render(false); });
+    // build chart + first render only when scrolled into view
+    var started = false;
+    S.onVisible(el('sharding'), {
+      enter: function () { if (!started) { started = true; render(true); } },
+      once: true
+    });
+  })();
+
+  // ============================================================
+  // --- Section D: Lab 2 — TSDB write & query simulation ---
+  // ============================================================
+  (function () {
+    var DEFAULT_LOGS = [
+      '10.0.1.5 - GET /api/users 200 45ms',
+      '10.0.1.9 - GET /api/orders 500 error: upstream timeout',
+      '10.0.2.3 - POST /api/login 200 18ms',
+      '10.0.1.5 - GET /api/cart 200 33ms',
+      '10.0.7.1 - GET /api/orders 500 error: db connection failed',
+      '10.0.2.8 - GET /healthz 200 2ms'
+    ].join('\n');
+    var SNAPPY_RATIO = 0.11;
+    var STATIC_SHARDS = 16, TARGET_BYTES = 500 * 1024 * 1024;
+    var state, tsCounter;
+
+    function freshState() {
+      tsCounter = 0;
+      return {
+        labels: { app: 'nginx', env: 'prod' },
+        sends: 0,
+        seriesSeq: 1,
+        chunkSeq: 1,
+        symbols: {},      // string -> id
+        symSeq: 1,
+        series: [],       // {id, labels, lstr, chunkIds:[]}
+        postings: {},     // 'k=v' -> sorted [seriesId]
+        chunks: [],       // {id, seriesId, entries, size, csize, checksum}
+        frozen: false
+      };
+    }
+    function labelString(labels) {
+      return '{' + Object.keys(labels).sort().map(function (k) { return k + '="' + labels[k] + '"'; }).join(', ') + '}';
+    }
+    function addSymbol(str) {
+      if (!(str in state.symbols)) state.symbols[str] = state.symSeq++;
+    }
+
+    // ---------- Panel B mini diagram ----------
+    var N = {
+      dist: { x: 62, y: 150, label: 'Distrib.' },
+      i0: { x: 210, y: 58, label: 'Ing 0' },
+      i1: { x: 210, y: 150, label: 'Ing 1' },
+      i2: { x: 210, y: 242, label: 'Ing 2' },
+      head: { x: 330, y: 242, label: 'TSDB', sub: 'head' },
+      s3: { x: 352, y: 90, label: 'S3' }
+    };
+    var TIPS = {
+      dist: 'Validates (≤15 labels in 3.x), hashes, fans out to 3 ingesters.',
+      i0: 'Chunk + WAL unchanged; index entries go to the TSDB head.',
+      i1: 'Replica 2 of 3.', i2: 'Replica 3 of 3.',
+      head: 'In-memory symbols + series + postings, built live. Freezes into an immutable block.',
+      s3: 'Object storage: deduplicated chunks + TSDB blocks.'
+    };
+    var archSvg = d3.select('#lab-arch').append('svg')
+      .attr('viewBox', '0 0 420 300').attr('role', 'img')
+      .attr('aria-label', 'Miniature Loki 3.x write path: Distributor fanning out to three Ingesters, chunks flushing to object storage, index entries building a TSDB head.');
+    [['dist', 'i0'], ['dist', 'i1'], ['dist', 'i2'], ['i0', 's3'], ['i1', 's3'], ['i2', 's3'], ['i2', 'head'], ['head', 's3']].forEach(function (e) {
+      archSvg.append('line').attr('class', 'edge')
+        .attr('x1', N[e[0]].x).attr('y1', N[e[0]].y).attr('x2', N[e[1]].x).attr('y2', N[e[1]].y)
+        .attr('stroke', C.border).attr('stroke-width', 1.4);
+    });
+    Object.keys(N).forEach(function (k) {
+      var n = N[k];
+      var g = archSvg.append('g');
+      g.append('path').attr('d', S.hexPath(n.x, n.y, k === 'head' ? 30 : 38)).attr('class', 'hex-tile hex-3x').attr('id', 'lab-hex-' + k);
+      g.append('text').attr('class', 'hex-label-svg').attr('x', n.x).attr('y', n.y + (n.sub ? 0 : 4)).attr('font-size', 10).text(n.label);
+      if (n.sub) g.append('text').attr('class', 'hex-sublabel-svg').attr('x', n.x).attr('y', n.y + 13).text(n.sub);
+      if (window.tippy) tippy(g.node(), { content: TIPS[k], theme: 'loki', touch: ['hold', 300] });
+    });
+    function glow(keys, ms) {
+      keys.forEach(function (k) {
+        var t = d3.select('#lab-hex-' + k).classed('hex-active', true);
+        setTimeout(function () { t.classed('hex-active', false); }, dur(ms || 900) + 50);
+      });
+    }
+    function labFly(a, b, color, ms, done) {
+      var dot = archSvg.append('circle').attr('class', 'flow-dot').attr('r', 5)
+        .attr('fill', color).attr('cx', N[a].x).attr('cy', N[a].y);
+      dot.transition().duration(dur(ms || 600)).ease(d3.easeCubicInOut)
+        .attr('cx', N[b].x).attr('cy', N[b].y)
+        .on('end', function () { dot.remove(); if (done) done(); });
+    }
+
+    // ---------- Panel A: labels ----------
+    function renderLabels() {
+      var box = el('lab-label-chips');
+      var keys = Object.keys(state.labels);
+      box.innerHTML = keys.map(function (k) {
+        return '<span class="chip green">' + esc(k) + '=' + esc(state.labels[k]) +
+          ' <button aria-label="Remove label ' + esc(k) + '" data-k="' + esc(k) + '" style="background:none;border:none;color:inherit;cursor:pointer;font-size:0.9em;padding:0 0 0 0.3em">✕</button></span>';
+      }).join('') || '<span class="text-muted" style="font-size:0.85rem">No labels — add at least one to send.</span>';
+      box.querySelectorAll('button').forEach(function (b) {
+        b.addEventListener('click', function () { delete state.labels[b.getAttribute('data-k')]; renderLabels(); });
+      });
+    }
+    el('lab-label-addbtn').addEventListener('click', function () {
+      var k = el('lab-label-k').value.trim(), v = el('lab-label-v').value.trim();
+      if (!/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(k)) { el('lab-send-msg').textContent = 'Label key must match [a-zA-Z_][a-zA-Z0-9_]* — just like real Loki.'; return; }
+      if (!v) { el('lab-send-msg').textContent = 'Label value required.'; return; }
+      if (Object.keys(state.labels).length >= 15) { el('lab-send-msg').textContent = '15-label limit reached — Loki 3.x rejects the stream (2.x allowed 30).'; return; }
+      state.labels[k] = v;
+      el('lab-label-k').value = ''; el('lab-label-v').value = '';
+      el('lab-send-msg').textContent = '';
+      renderLabels();
+    });
+
+    // ---------- send ----------
+    el('lab-send').addEventListener('click', function () {
+      var lines = el('lab-logs').value.split('\n').map(function (l) { return l.trim(); }).filter(Boolean);
+      if (!lines.length) { el('lab-send-msg').textContent = 'Type at least one log line.'; return; }
+      if (!Object.keys(state.labels).length) { el('lab-send-msg').textContent = 'Add at least one label — Loki rejects unlabeled streams.'; return; }
+
+      var labels = JSON.parse(JSON.stringify(state.labels));
+      var lstr = labelString(labels);
+
+      // series: find-or-create (this IS the TSDB difference — series, not files)
+      var series = null;
+      state.series.forEach(function (s) { if (s.lstr === lstr) series = s; });
+      var newSeries = !series;
+      if (newSeries) {
+        series = { id: state.seriesSeq++, labels: labels, lstr: lstr, chunkIds: [] };
+        state.series.push(series);
+        Object.keys(labels).forEach(function (k) {
+          addSymbol(k); addSymbol(labels[k]);
+          var key = k + '=' + labels[k];
+          var list = state.postings[key] = state.postings[key] || [];
+          if (list.indexOf(series.id) < 0) { list.push(series.id); list.sort(function (a, b) { return a - b; }); }
+        });
+      }
+
+      var entries = lines.map(function (l) {
+        tsCounter++;
+        return { ts: new Date(1705314600000 + tsCounter * 1000).toISOString().replace('.000', ''), line: l };
+      });
+      var content = entries.map(function (e) { return e.line; }).join('\n');
+      var size = content.length + entries.length * 10;
+      var checksum = fnv32(lstr + '|' + content).toString(16);
+      var chunk = null;
+      state.chunks.forEach(function (c) { if (c.checksum === checksum) chunk = c; });
+      var isNew = !chunk;
+      if (isNew) {
+        chunk = {
+          id: 'chunk_' + ('000' + state.chunkSeq++).slice(-4),
+          seriesId: series.id, entries: entries,
+          size: size, csize: Math.max(40, Math.round(size * SNAPPY_RATIO)),
+          checksum: checksum
+        };
+        state.chunks.push(chunk);
+        series.chunkIds.push(chunk.id);
+      }
+      state.sends++;
+      state.frozen = false; // new head content after a freeze
+
+      glow(['dist'], 600);
+      labFly('dist', 'i0', C.orange, 550);
+      labFly('dist', 'i1', C.orange, 550);
+      labFly('dist', 'i2', C.orange, 550, function () {
+        glow(['i0', 'i1', 'i2'], 700);
+        setTimeout(function () {
+          glow(['s3', 'head'], 900);
+          labFly('i1', 's3', C.orange, 650);            // chunk flush
+          labFly('i2', 'head', C.green, 650);            // index entry -> head
+        }, dur(250));
+      });
+
+      el('lab-arch-msg').innerHTML = 'Stream <code>' + esc(lstr) + '</code> → ' +
+        (newSeries ? 'NEW series #' + series.id + ': symbols + series record + posting lists updated in the head. ' : 'existing series #' + series.id + '. ') +
+        (isNew ? 'Chunk flushed (' + size + ' B → ' + chunk.csize + ' B snappy); index entry stores <span class="chunkmeta">size + ' + entries.length + ' lines</span>.' : 'Identical chunk deduplicated by checksum.');
+      el('lab-send-msg').textContent = '✓ 204 No Content — quorum 2/3 acked';
+      renderStorage();
+      renderQueryChips();
+    });
+
+    // ---------- Panel C ----------
+    function renderStorage() {
+      var iv = el('lab-index-view');
+      if (!state.series.length) {
+        iv.innerHTML = '<p class="text-muted" style="font-size:0.85rem">Empty — press <em>Send to Loki</em>. Index entries build a TSDB head: symbols, series records, posting lists.</p>';
+      } else {
+        var title = state.frozen
+          ? '<div class="idx-file-title frozen">block-000001 (immutable, in object storage) · ' + Object.keys(state.symbols).length + ' symbols</div>'
+          : '<div class="idx-file-title">TSDB head (in-memory, mutable) · ' + Object.keys(state.symbols).length + ' symbols</div>';
+        var sRows = state.series.map(function (s) {
+          var syms = Object.keys(s.labels).map(function (k) {
+            return '(' + state.symbols[k] + ',' + state.symbols[s.labels[k]] + ')';
+          }).join(' ');
+          var chunks = s.chunkIds.map(function (cid) {
+            var c = null;
+            state.chunks.forEach(function (x) { if (x.id === cid) c = x; });
+            return cid + ' <span class="chunkmeta">(' + c.csize + ' B · ' + c.entries.length + ' lines)</span>';
+          }).join('<br>');
+          return '<tr><td>' + s.id + '</td><td>' + esc(s.lstr) + '<br><span class="text-muted">syms: ' + syms + '</span></td><td>' + chunks + '</td></tr>';
+        }).join('');
+        var pRows = Object.keys(state.postings).sort().map(function (k) {
+          return '<tr><td>' + esc(k) + '</td><td>[' + state.postings[k].join(', ') + ']</td></tr>';
+        }).join('');
+        iv.innerHTML = title +
+          '<table class="mini-table" aria-label="Series records"><thead><tr><th>series</th><th>labels</th><th>chunk refs + metadata</th></tr></thead><tbody>' + sRows + '</tbody></table>' +
+          '<div class="idx-file-title' + (state.frozen ? ' frozen' : '') + '">posting lists (sorted series IDs)</div>' +
+          '<table class="mini-table" aria-label="Posting lists"><thead><tr><th>label=value</th><th>series IDs</th></tr></thead><tbody>' + pRows + '</tbody></table>';
+      }
+      el('lab-freeze').classList.toggle('hidden', !(state.sends >= 5 && !state.frozen));
+
+      var cv = el('lab-chunks-view');
+      cv.innerHTML = state.chunks.length
+        ? '<table class="mini-table"><thead><tr><th>chunk id</th><th>series</th><th>lines</th><th>size</th><th>snappy</th></tr></thead><tbody>' +
+          state.chunks.map(function (c) {
+            return '<tr><td>' + c.id + '</td><td>#' + c.seriesId + '</td><td>' + c.entries.length + '</td><td>' + c.size + ' B</td><td>' + c.csize + ' B</td></tr>';
+          }).join('') + '</tbody></table>'
+        : '<p class="text-muted" style="font-size:0.85rem">No chunks yet.</p>';
+
+      var tb = state.chunks.reduce(function (a, c) { return a + c.size; }, 0);
+      var cb = state.chunks.reduce(function (a, c) { return a + c.csize; }, 0);
+      el('lab-stats-view').innerHTML = [
+        ['Symbols', Object.keys(state.symbols).length], ['Series', state.series.length],
+        ['Posting lists', Object.keys(state.postings).length], ['Chunks', state.chunks.length],
+        ['Total bytes', tb + ' B'], ['Compressed', cb + ' B']
+      ].map(function (s) {
+        return '<div class="stat-box"><div class="stat-num">' + s[1] + '</div><div class="stat-name">' + s[0] + '</div></div>';
+      }).join('');
+    }
+    el('lab-freeze').addEventListener('click', function () {
+      state.frozen = true;
+      renderStorage();
+      glow(['head', 's3'], 1000);
+      labFly('head', 's3', C.green, 800);
+      el('lab-arch-msg').innerHTML = 'Head frozen into <strong style="color:var(--accent-green)">block-000001</strong> — immutable, shipped to object storage. Compare with Lab 1: ONE block instead of 3 per-ingester BoltDB fragments, and no Compact step needed to query it efficiently.';
+    });
+
+    [['index', 'tab-btn-index'], ['chunks', 'tab-btn-chunks'], ['stats', 'tab-btn-stats']].forEach(function (t) {
+      el(t[1]).addEventListener('click', function () {
+        ['index', 'chunks', 'stats'].forEach(function (n) {
+          el('lab-tab-' + n).classList.toggle('hidden', n !== t[0]);
+          el('tab-btn-' + n).setAttribute('aria-selected', String(n === t[0]));
+        });
+      });
+    });
+
+    // ---------- query ----------
+    var selected = {};
+    function renderQueryChips() {
+      var keys = Object.keys(state.postings).sort();
+      var box = el('q-chips');
+      if (!keys.length) { box.innerHTML = '<span class="text-muted" style="font-size:0.85rem;">Send some logs first — matchers appear here.</span>'; return; }
+      box.innerHTML = keys.map(function (k) {
+        return '<button class="chip clickable' + (selected[k] ? ' selected' : '') + '" data-m="' + esc(k) + '" aria-pressed="' + !!selected[k] + '" aria-label="Toggle matcher ' + esc(k) + '">' + esc(k) + '</button>';
+      }).join('');
+      box.querySelectorAll('.chip').forEach(function (ch) {
+        ch.addEventListener('click', function () {
+          var m = ch.getAttribute('data-m');
+          if (selected[m]) delete selected[m]; else selected[m] = true;
+          renderQueryChips(); updateQString();
+        });
+      });
+      updateQString();
+    }
+    function updateQString() {
+      var sel = Object.keys(selected).sort().map(function (k) {
+        var p = k.split('='); return p[0] + '="' + p.slice(1).join('=') + '"';
+      });
+      var f = el('q-filter').value;
+      el('q-string').textContent = '{' + sel.join(', ') + '}' + (f ? ' |= "' + f + '"' : '');
+    }
+    el('q-filter').addEventListener('input', updateQString);
+
+    function intersect(a, b, counter) {
+      var o = [], x = 0, y = 0;
+      while (x < a.length && y < b.length) {
+        counter.n++;
+        if (a[x] === b[y]) { o.push(a[x]); x++; y++; }
+        else if (a[x] < b[y]) x++;
+        else y++;
+      }
+      return o;
+    }
+
+    el('q-exec').addEventListener('click', function () {
+      var log = el('q-log'); log.innerHTML = '';
+      var stats = el('q-stats'); stats.classList.add('hidden');
+      var table = el('q-results'); table.classList.add('hidden');
+      table.querySelector('tbody').innerHTML = '';
+      el('q-compare-wrap').innerHTML = '';
+
+      var keys = Object.keys(selected).sort();
+      var filter = el('q-filter').value;
+      var steps = [];
+      function add(html) { steps.push(html); }
+
+      if (!state.chunks.length) {
+        add('✗ No data in storage — send some logs first.');
+      } else if (!keys.length) {
+        add('✗ Empty selector — real Loki rejects <code>{}</code>: at least one matcher is required.');
+      } else {
+        var symLine = keys.map(function (k) {
+          var p = k.split('=');
+          return p[0] + '→' + (state.symbols[p[0]] || '?') + ', ' + p[1] + '→' + (state.symbols[p[1]] || '?');
+        }).join(' · ');
+        add('→ Symbol lookup: ' + symLine + ' <span class="text-muted">(strings compared once, integers after)</span>');
+
+        var counter = { n: 0 };
+        var lists = keys.map(function (k) { return state.postings[k] || []; });
+        keys.forEach(function (k, i) {
+          add('→ Posting lookup <code>' + esc(k) + '</code> → [' + lists[i].join(', ') + '] <span class="text-muted">(direct lookup — no scan)</span>');
+        });
+        var result = lists[0].slice();
+        for (var i = 1; i < lists.length; i++) result = intersect(result, lists[i], counter);
+        if (keys.length > 1) add('→ Sorted-merge intersection: O(n+m), ' + counter.n + ' comparison' + (counter.n !== 1 ? 's' : '') + ' → series [' + result.join(', ') + ']');
+
+        var fetched = [];
+        var totalBytes = 0, totalLines = 0;
+        state.series.forEach(function (s) {
+          if (result.indexOf(s.id) < 0) return;
+          s.chunkIds.forEach(function (cid) {
+            state.chunks.forEach(function (c) {
+              if (c.id === cid) { fetched.push(c); totalBytes += c.csize; totalLines += c.entries.length; }
+            });
+          });
+        });
+        add('→ Series records: ' + fetched.length + ' chunk ref(s), <span class="chunkmeta">~' + totalBytes + ' B · ' + totalLines + ' lines — known from the index alone</span>');
+        var shards = Math.max(1, Math.ceil(totalBytes / TARGET_BYTES));
+        add('→ Dynamic shard plan: ceil(' + totalBytes + ' B / 500 MB) = <b style="color:var(--accent-green)">' + shards + ' shard' + (shards > 1 ? 's' : '') + '</b> <span class="text-muted">(2.x static: always ' + STATIC_SHARDS + ')</span>');
+        add('→ Fetched ' + fetched.length + ' chunk(s) from object storage, decompressed (snappy)');
+
+        var scanned = 0, matches = [];
+        fetched.forEach(function (c) {
+          c.entries.forEach(function (e) {
+            scanned++;
+            if (!filter || e.line.indexOf(filter) >= 0) matches.push(e);
+          });
+        });
+        if (filter) add('→ Applied <code>|= "' + esc(filter) + '"</code>: scanned ' + scanned + ' lines');
+        add('<span class="ok">✓ Returned ' + matches.length + ' result(s) in time order</span>');
+
+        var statsHtml = [
+          ['Posting lookups', keys.length, 'green'],
+          ['Intersection steps', counter.n, 'green'],
+          ['Shards planned', shards + ' (vs 16 static)', 'blue'],
+          ['Chunks fetched', fetched.length, 'orange'],
+          ['Lines scanned', scanned, 'blue'],
+          ['Matches', matches.length, 'orange']
+        ].map(function (s) { return '<span class="chip ' + s[2] + '">' + s[0] + ': ' + s[1] + '</span>'; }).join('');
+
+        var compareHtml = '';
+        if (el('q-compare').checked) {
+          // BoltDB-equivalent cost model: full scan of all index entries per matcher
+          var entriesPerFile = state.chunks.length; // each chunk = 1 key per ingester file
+          var boltScans = keys.length;
+          var boltScanned = boltScans * entriesPerFile * 3; // 3 per-ingester files
+          compareHtml =
+            '<table class="data-table cmp-table" style="margin-top:1rem"><thead><tr><th>dimension</th><th>Lab 1 — BoltDB (2.x)</th><th>Lab 2 — TSDB (3.x)</th></tr></thead><tbody>' +
+            '<tr><td>Index operation</td><td>' + boltScans + ' full B-tree scan(s) over ~' + boltScanned + ' keys + in-memory N-way merge</td><td>' + keys.length + ' posting lookup(s) + sorted merge (' + counter.n + ' steps)</td></tr>' +
+            '<tr><td>Complexity</td><td>O(n×k) scans, O(|A|×|B|) worst-case merge</td><td>O(1) lookups, O(|A|+|B|) merge</td></tr>' +
+            '<tr><td>Shard count</td><td>' + STATIC_SHARDS + ' — fixed by config</td><td>' + shards + ' — computed from index metadata</td></tr>' +
+            '<tr><td>Index knows chunk sizes?</td><td>No — bare pointers</td><td>Yes — ' + totalBytes + ' B estimated before any fetch</td></tr>' +
+            '<tr><td>Files to query</td><td>per-ingester fragments until compacted</td><td>head (live) + immutable blocks</td></tr>' +
+            '</tbody></table>';
+        }
+
+        var rowsHtml = matches.map(function (e, i) {
+          var line = esc(e.line);
+          if (filter) line = line.split(esc(filter)).join('<span class="hl-match">' + esc(filter) + '</span>');
+          return '<tr><td>' + (i + 1) + '</td><td class="mono" style="white-space:nowrap">' + e.ts + '</td><td class="mono">' + line + '</td></tr>';
+        }).join('');
+
+        setTimeout(function () {
+          stats.innerHTML = statsHtml; stats.classList.remove('hidden');
+          el('q-compare-wrap').innerHTML = compareHtml;
+          if (matches.length) { table.querySelector('tbody').innerHTML = rowsHtml; table.classList.remove('hidden'); }
+        }, dur(steps.length * 380) + 60);
+      }
+
+      steps.forEach(function (s, i) {
+        var li = document.createElement('li');
+        li.innerHTML = s;
+        log.appendChild(li);
+        setTimeout(function () { li.classList.add('shown'); }, dur(i * 380) + 20);
+      });
+    });
+
+    // ---------- reset + init ----------
+    function init() {
+      state = freshState();
+      selected = {};
+      el('lab-logs').value = DEFAULT_LOGS;
+      el('lab-send-msg').textContent = '';
+      el('q-log').innerHTML = '';
+      el('q-stats').classList.add('hidden');
+      el('q-results').classList.add('hidden');
+      el('q-compare-wrap').innerHTML = '';
+      el('lab-arch-msg').innerHTML = 'Press <em>Send to Loki</em>: Distributor → 3 Ingesters → chunk flush to storage, index entry appended to the in-memory TSDB head.';
+      renderLabels(); renderStorage(); renderQueryChips(); updateQString();
+    }
+    el('lab-reset').addEventListener('click', init);
+    init();
+  })();
+  </script>
+</body>
+</html>

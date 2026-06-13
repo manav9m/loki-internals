@@ -1,0 +1,644 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Ch 3: Loki 2.x Architecture — Loki, Inside Out</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="./styles.css">
+  <script src="https://cdn.jsdelivr.net/npm/d3@7/dist/d3.min.js"></script>
+  <script src="https://unpkg.com/@popperjs/core@2/dist/umd/popper.min.js"></script>
+  <script src="https://unpkg.com/tippy.js@6/dist/tippy-bundle.umd.min.js"></script>
+  <style>
+    /* Chapter 3 specific */
+    .step-counter { font-family: var(--font-mono); font-size: 0.8rem; color: var(--text-muted); margin-left: auto; }
+    .edge { stroke: var(--border); stroke-width: 1.5; fill: none; }
+    .edge.active { stroke: var(--accent-orange); stroke-width: 2; }
+    .edge.active-blue { stroke: var(--accent-blue); stroke-width: 2; }
+    .substep { font-family: var(--font-mono); font-size: 0.8rem; padding: 0.25rem 0; color: var(--text-secondary); }
+    .substep .ok { color: var(--accent-green); }
+    .panel-title { font-family: var(--font-display); font-weight: 600; font-size: 0.95rem; margin-bottom: 0.4rem; color: var(--text-primary); }
+    .shard-box { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 0.7rem; }
+    .shard-sq { width: 14px; height: 14px; border-radius: 3px; background: var(--accent-blue); opacity: 0.8; }
+    .flip-front .label { color: var(--accent-purple); }
+    .flip-back p { font-size: 0.84rem; line-height: 1.55; margin: 0.35rem 0; }
+    .flip-back .src { font-family: var(--font-mono); font-size: 0.72rem; color: var(--text-muted); display: block; margin-top: 0.5rem; }
+    .flip-hint { font-family: var(--font-mono); font-size: 0.7rem; color: var(--text-muted); position: absolute; bottom: 0.7rem; right: 1rem; }
+    .legend { display: flex; gap: 1rem; flex-wrap: wrap; font-family: var(--font-mono); font-size: 0.75rem; color: var(--text-secondary); margin-top: 0.5rem; }
+    .legend span::before { content: '●'; margin-right: 0.3rem; }
+    .legend .l-orange::before { color: var(--accent-orange); }
+    .legend .l-purple::before { color: var(--accent-purple); }
+    .legend .l-blue::before { color: var(--accent-blue); }
+  </style>
+</head>
+<body data-chapter="3">
+  <div id="site-nav"></div>
+  <main class="container">
+    <div class="page-nav" data-page-nav></div>
+
+    <header class="chapter-header">
+      <p class="chapter-kicker">Chapter 3 of 10</p>
+      <h1>Loki 2.x Architecture — The BoltDB Era</h1>
+      <p class="lead">Loki 2.x (versions 2.0–2.9, in <code>boltdb-shipper</code> single-store mode) is a pipeline of small, specialized components. In this chapter you'll watch a log stream travel the <strong>write path</strong>, then watch a query travel the <strong>read path</strong> — and meet every component along the way.</p>
+    </header>
+
+    <!-- ============ WRITE PATH ============ -->
+    <section class="section">
+      <h2 class="reveal">The Write Path</h2>
+      <p class="reveal">Press <strong>▶ Play</strong> and follow the glowing dot — a log stream labeled <code>{app="nginx", env="prod"}</code> — from Promtail all the way into object storage. Hover (or tap) any hexagon for its full component card.</p>
+      <div class="viz reveal">
+        <div class="viz-controls">
+          <button class="btn btn-primary" id="wp-play" aria-label="Play write path animation">▶ Play</button>
+          <button class="btn" id="wp-pause" aria-label="Pause animation">⏸ Pause</button>
+          <button class="btn" id="wp-next" aria-label="Advance one step">Step ▸</button>
+          <button class="btn btn-ghost" id="wp-reset" aria-label="Reset animation">↺ Reset</button>
+          <span class="step-counter" id="wp-counter">Step 0 / 7</span>
+        </div>
+        <svg id="wp-svg" viewBox="0 0 900 430" role="img" aria-label="Animated Loki 2.x write path: Promtail sends a log stream to the Distributor, which replicates it to three Ingesters; chunks flush to object storage and the BoltDB Shipper uploads index files."></svg>
+        <div class="legend"><span class="l-orange">data in motion</span><span class="l-purple">Loki 2.x component</span></div>
+        <div class="explain-panel" id="wp-panel"><span class="text-muted">Press ▶ Play (or Step ▸) to begin the journey of one log stream.</span></div>
+      </div>
+    </section>
+
+    <!-- ============ READ PATH ============ -->
+    <section class="section">
+      <h2 class="reveal">The Read / Query Path</h2>
+      <p class="reveal">Now the reverse direction: a LogQL query — <code>{app="nginx", env="prod"} |= "error"</code> over the last 6 hours — enters from Grafana and fans out across the cluster. Query flow is drawn in <span class="path-read">blue</span>.</p>
+      <div class="viz reveal">
+        <div class="viz-controls">
+          <button class="btn btn-primary" id="rp-play" aria-label="Play read path animation">▶ Play</button>
+          <button class="btn" id="rp-pause" aria-label="Pause animation">⏸ Pause</button>
+          <button class="btn" id="rp-next" aria-label="Advance one step">Step ▸</button>
+          <button class="btn btn-ghost" id="rp-reset" aria-label="Reset animation">↺ Reset</button>
+          <span class="step-counter" id="rp-counter">Step 0 / 8</span>
+        </div>
+        <svg id="rp-svg" viewBox="0 0 900 470" role="img" aria-label="Animated Loki 2.x read path: a LogQL query is split by the Query Frontend, queued by the Query Scheduler, executed by Queriers against Ingesters, the Index Gateway and object storage, then merged."></svg>
+        <div class="legend"><span class="l-blue">query flow</span><span class="l-orange">chunk data returning</span><span class="l-purple">Loki 2.x component</span></div>
+        <div class="explain-panel" id="rp-panel"><span class="text-muted">Press ▶ Play (or Step ▸) to execute the query.</span></div>
+      </div>
+
+      <h3 class="reveal">Time-Range Splitting — Try It</h3>
+      <p class="reveal">The Query Frontend splits queries by time (<code>split_queries_by_interval = 1h</code>). Drag the slider and watch the sub-query count change — and remember this number: in Chapter 5 you'll see why <em>fixed</em> sharding on top of this becomes a problem.</p>
+      <div class="viz reveal">
+        <div class="viz-controls">
+          <label for="ts-slider" class="label">Query time range:</label>
+          <input type="range" id="ts-slider" min="0" max="3" step="1" value="1" aria-label="Query time range selector">
+          <span class="step-counter" id="ts-label" style="margin-left:0.5rem"></span>
+        </div>
+        <div id="ts-out" class="mono" style="font-size:0.9rem"></div>
+        <div class="shard-box" id="ts-box" aria-hidden="true"></div>
+        <p class="viz-caption" id="ts-note"></p>
+      </div>
+    </section>
+
+    <!-- ============ COMPONENT CARDS ============ -->
+    <section class="section">
+      <h2 class="reveal">Component Deep-Dive</h2>
+      <p class="reveal">Tap any card to flip it. These are the eight components you just watched in action.</p>
+      <div class="card-grid" id="cards"></div>
+      <div class="callout era2 reveal">
+        <div class="callout-title">Where we are</div>
+        Everything on this page is the Loki 2.x <strong>boltdb-shipper</strong> world. The next chapter cracks open the BoltDB Shipper and the chunk format byte by byte — then Chapter 5 shows you exactly where this design starts to hurt.
+      </div>
+    </section>
+
+    <div class="page-nav" data-page-nav></div>
+  </main>
+  <div id="site-footer"></div>
+
+  <script src="./nav.js"></script>
+  <script>
+  // ============================================================
+  // CHAPTER 3 — Loki 2.x Architecture (BoltDB Era)
+  // ============================================================
+  // Source: https://grafana.com/docs/loki/latest/get-started/architecture/
+  // Source: https://grafana.com/docs/loki/latest/get-started/components/
+  'use strict';
+  var S = window.LokiShared, C = S.COLORS;
+  var RM = S.reducedMotion();
+  function dur(ms) { return RM ? 0 : ms; }
+
+  // Shared mini-framework for both step-driven diagrams ---------
+  function makeStepper(opts) {
+    // opts: {svgId, playId, pauseId, nextId, resetId, counterId, panelId, steps, build}
+    var playing = false, current = 0, timer = null, ctx = null;
+    var counter = document.getElementById(opts.counterId);
+    var panel = document.getElementById(opts.panelId);
+
+    function setPanel(html) { panel.innerHTML = html; }
+    function setCounter() { counter.textContent = 'Step ' + current + ' / ' + opts.steps.length; }
+
+    function reset() {
+      playing = false;
+      if (timer) { clearTimeout(timer); timer = null; }
+      current = 0;
+      d3.select('#' + opts.svgId).selectAll('*').interrupt().remove();
+      ctx = opts.build(d3.select('#' + opts.svgId));
+      setCounter();
+      setPanel('<span class="text-muted">Press ▶ Play (or Step ▸) to begin.</span>');
+    }
+
+    function runStep(i, thenAuto) {
+      if (i > opts.steps.length) { playing = false; return; }
+      current = i;
+      setCounter();
+      var st = opts.steps[i - 1];
+      setPanel('<div class="panel-title">Step ' + i + ' — ' + st.title + '</div>' + st.html);
+      st.run(ctx, function () {
+        if (thenAuto && playing && i < opts.steps.length) {
+          timer = setTimeout(function () { runStep(i + 1, true); }, dur(900));
+        }
+        if (i === opts.steps.length) playing = false;
+      });
+    }
+
+    document.getElementById(opts.playId).addEventListener('click', function () {
+      if (playing) return;
+      if (current >= opts.steps.length) reset();
+      playing = true;
+      runStep(current + 1, true);
+    });
+    document.getElementById(opts.pauseId).addEventListener('click', function () {
+      playing = false;
+      if (timer) { clearTimeout(timer); timer = null; }
+    });
+    document.getElementById(opts.nextId).addEventListener('click', function () {
+      playing = false;
+      if (timer) { clearTimeout(timer); timer = null; }
+      if (current >= opts.steps.length) reset();
+      runStep(current + 1, false);
+    });
+    document.getElementById(opts.resetId).addEventListener('click', reset);
+
+    // Pause auto-play when diagram scrolls out of view (mobile battery)
+    S.onVisible(document.getElementById(opts.svgId).parentNode, {
+      exit: function () { playing = false; if (timer) { clearTimeout(timer); timer = null; } }
+    });
+
+    reset();
+    return { reset: reset };
+  }
+
+  // Hexagon drawing helpers --------------------------------------
+  var HEX_R = 46;
+  function drawHex(svg, node) {
+    var g = svg.append('g').attr('data-id', node.id);
+    g.append('path')
+      .attr('d', S.hexPath(node.x, node.y, HEX_R))
+      .attr('class', 'hex-tile ' + (node.cls || 'hex-2x'))
+      .attr('id', node.idAttr || null);
+    var lines = node.label.split('\n');
+    lines.forEach(function (ln, i) {
+      g.append('text')
+        .attr('class', 'hex-label-svg')
+        .attr('x', node.x)
+        .attr('y', node.y + (i - (lines.length - 1) / 2) * 13 + 4)
+        .text(ln);
+    });
+    if (node.sub) {
+      g.append('text').attr('class', 'hex-sublabel-svg')
+        .attr('x', node.x).attr('y', node.y + HEX_R + 14).text(node.sub);
+    }
+    if (node.tip && window.tippy) {
+      tippy(g.node(), {
+        content: '<pre style="margin:0;background:none;border:none;padding:0;white-space:pre-wrap">' + node.tip + '</pre>',
+        allowHTML: true, theme: 'loki', touch: ['hold', 300]
+      });
+    }
+    return g;
+  }
+  function drawEdge(svg, a, b, id) {
+    return svg.insert('line', ':first-child')
+      .attr('class', 'edge').attr('id', id || null)
+      .attr('x1', a.x).attr('y1', a.y).attr('x2', b.x).attr('y2', b.y);
+  }
+  function pulse(svg, ids, on) {
+    svg.selectAll('.hex-tile').classed('hex-active', false);
+    (ids || []).forEach(function (id) {
+      svg.select('[data-id="' + id + '"] .hex-tile').classed('hex-active', !!on || on === undefined);
+    });
+  }
+  // Move a glowing dot (with short comet trail) from node a to node b.
+  function flyDot(svg, a, b, opts, done) {
+    opts = opts || {};
+    var color = opts.color || C.orange;
+    var t = dur(opts.ms || 800);
+    var trail = svg.append('line').attr('class', 'flow-trail')
+      .attr('x1', a.x).attr('y1', a.y).attr('x2', a.x).attr('y2', a.y)
+      .attr('stroke', color).attr('stroke-width', 3);
+    var dot = svg.append('circle').attr('class', 'flow-dot')
+      .attr('r', opts.r || 7).attr('fill', color)
+      .attr('cx', a.x).attr('cy', a.y);
+    dot.transition().duration(t).ease(d3.easeCubicInOut)
+      .attr('cx', b.x).attr('cy', b.y)
+      .on('end', function () {
+        trail.transition().duration(dur(300)).attr('stroke-opacity', 0).remove();
+        if (!opts.keep) dot.transition().duration(dur(250)).attr('opacity', 0).remove();
+        if (done) done(dot);
+      });
+    trail.transition().duration(t).ease(d3.easeCubicInOut).attr('x2', b.x).attr('y2', b.y);
+    return dot;
+  }
+
+  // ============================================================
+  // --- Section A: Write Path Diagram ---
+  // Source: https://grafana.com/docs/loki/latest/get-started/architecture/ (write path)
+  // ============================================================
+  (function () {
+    var N; // nodes, rebuilt on reset
+
+    // Tooltips: exact component cards from the chapter spec.
+    var TIP_DIST = 'Role: Entry point for all write traffic.\nType: Stateless — can run as K8s Deployment, scale freely\nValidation: max 30 labels/stream (Loki 2.x), max line size\nHash ring: Uses Cortex memberlist for consistent hashing\nQuorum: waits for ⌈n/2⌉+1 ingesters to ack before returning success\nSource: grafana/loki/pkg/distributor/distributor.go';
+    var TIP_ING = 'Role: In-memory log buffer + flush-to-storage\nType: Stateful — must be K8s StatefulSet\nChunk lifecycle: open → filling → full → flushing → flushed\nWAL introduced in Loki 2.1 for crash durability\nFlush triggers: max_chunk_age (default 2h), chunk_target_size (1.5MB), shutdown\nSource: grafana/loki/pkg/ingester/ingester.go';
+    var TIP_SHIP = 'Role: Stores BoltDB index files locally, ships them to object storage\nThis IS the index in Loki 2.x single-store mode\nShips index files to object storage every ~1 minute\nEach ingester writes its own daily .db file → fragmentation\nQueriers must download + cache these files before querying\nSource: grafana/loki/pkg/storage/stores/shipper/boltdb/';
+
+    function build(svg) {
+      N = {
+        promtail: { id: 'promtail', x: 85,  y: 205, label: 'Promtail\n/ Alloy', sub: 'agent' },
+        dist:     { id: 'dist',     x: 270, y: 205, label: 'Distributor', sub: 'stateless', tip: TIP_DIST },
+        ing1:     { id: 'ing1',     x: 480, y: 75,  label: 'Ingester 1', tip: TIP_ING },
+        ing2:     { id: 'ing2',     x: 480, y: 205, label: 'Ingester 2', sub: 'ring target', tip: TIP_ING },
+        ing3:     { id: 'ing3',     x: 480, y: 335, label: 'Ingester 3', tip: TIP_ING },
+        shipper:  { id: 'shipper',  x: 660, y: 335, label: 'BoltDB\nShipper', sub: 'index', tip: TIP_SHIP },
+        storage:  { id: 'storage',  x: 790, y: 130, label: 'Object\nStorage', sub: 'S3 / GCS', cls: 'hex-2x' }
+      };
+      drawEdge(svg, N.promtail, N.dist, 'e-pd');
+      drawEdge(svg, N.dist, N.ing1, 'e-d1');
+      drawEdge(svg, N.dist, N.ing2, 'e-d2');
+      drawEdge(svg, N.dist, N.ing3, 'e-d3');
+      drawEdge(svg, N.ing2, N.storage, 'e-is');
+      drawEdge(svg, N.ing2, N.shipper, 'e-ish');
+      drawEdge(svg, N.shipper, N.storage, 'e-ss');
+      Object.keys(N).forEach(function (k) { drawHex(svg, N[k]); });
+      // chunk-fill bar inside Ingester 2
+      svg.append('rect').attr('id', 'wp-barbg').attr('x', N.ing2.x - 26).attr('y', N.ing2.y + 16)
+        .attr('width', 52).attr('height', 7).attr('rx', 3).attr('fill', C.bg).attr('stroke', C.border);
+      svg.append('rect').attr('id', 'wp-bar').attr('x', N.ing2.x - 26).attr('y', N.ing2.y + 16)
+        .attr('width', 0).attr('height', 7).attr('rx', 3).attr('fill', C.orange);
+      return { svg: svg };
+    }
+
+    var STEPS = [
+      {
+        title: 'A log stream arrives at the agent',
+        html: '<div class="substep mono">{app="nginx", env="prod"} — 1 stream, batched log lines</div>' +
+              '<p style="margin:0.4rem 0 0">Promtail (or its successor, Grafana Alloy) tails log files, attaches labels from its scrape config, batches lines per stream, and pushes them over HTTP.</p>' +
+              '<span class="badge-source">Source: grafana/loki docs — send-data/promtail</span>',
+        run: function (ctx, done) {
+          pulse(ctx.svg, ['promtail']);
+          flyDot(ctx.svg, { x: N.promtail.x, y: N.promtail.y - 70 }, N.promtail, { ms: 600 }, done);
+        }
+      },
+      {
+        title: 'HTTP POST to the Distributor',
+        html: '<div class="substep">Validate: 2 labels ≤ 30 max <span class="ok">✓</span>, line size ≤ 256KB <span class="ok">✓</span></div>' +
+              '<div class="substep">Hash: FNV32({app=\'nginx\',env=\'prod\'}) = 0x7a3f…</div>' +
+              '<div class="substep">Ring lookup: hash maps to <strong>Ingester 2</strong></div>' +
+              '<p style="margin:0.4rem 0 0"><em>Why a hash ring?</em> The same stream must always land on the same ingesters, so its chunks accumulate in one place — consistent hashing gives that without central coordination.</p>' +
+              '<span class="badge-source">Source: grafana/loki/pkg/distributor/distributor.go</span>',
+        run: function (ctx, done) {
+          d3.select('#e-pd').classed('active', true);
+          pulse(ctx.svg, ['dist']);
+          flyDot(ctx.svg, N.promtail, N.dist, { ms: 800 }, done);
+        }
+      },
+      {
+        title: 'The dot splits — Replication Factor = 3',
+        html: '<p style="margin:0">The Distributor sends a <strong>copy</strong> of the stream to each of the 3 ingesters that own this hash range. Replication protects against an ingester crashing before its in-memory chunk is flushed.</p>' +
+              '<span class="badge-source">Source: https://grafana.com/docs/loki/latest/configure/ — replication_factor (default 3)</span>',
+        run: function (ctx, done) {
+          ['e-d1', 'e-d2', 'e-d3'].forEach(function (id) { d3.select('#' + id).classed('active', true); });
+          pulse(ctx.svg, ['ing1', 'ing2', 'ing3']);
+          var n = 0;
+          [N.ing1, N.ing2, N.ing3].forEach(function (target) {
+            flyDot(ctx.svg, N.dist, target, { ms: 800 }, function () { if (++n === 3) done(); });
+          });
+        }
+      },
+      {
+        title: 'Inside each Ingester: memory chunk + WAL',
+        html: '<div class="substep">In-memory chunk for this stream: <strong>filling…</strong> (watch the bar in Ingester 2)</div>' +
+              '<div class="substep">WAL write to disk — crash durability (introduced in Loki 2.1)</div>' +
+              '<div class="substep">Quorum: <strong>2/3 ingesters acknowledged → success</strong></div>' +
+              '<p style="margin:0.4rem 0 0"><em>Why both memory and WAL?</em> Memory makes appends fast; the Write-Ahead Log means a crashed ingester can replay everything it had not yet flushed.</p>' +
+              '<span class="badge-source">Source: grafana/loki/pkg/ingester/ingester.go</span>',
+        run: function (ctx, done) {
+          pulse(ctx.svg, ['ing2']);
+          d3.select('#wp-bar').transition().duration(dur(1200)).attr('width', 38).on('end', done);
+        }
+      },
+      {
+        title: 'Chunk flush — compress and upload',
+        html: '<div class="substep">Flush trigger: max_chunk_age (2h) or chunk_target_size (1.5MB) or shutdown</div>' +
+              '<div class="substep">Compression: <strong>128KB → 11KB</strong> (Snappy, the 2.x default)</div>' +
+              '<p style="margin:0.4rem 0 0"><em>Why does compression work so well?</em> Log lines are wildly repetitive — same service names, same message templates — so ~10:1 ratios are routine.</p>' +
+              '<span class="badge-source">Source: https://grafana.com/docs/loki/latest/configure/ — chunk_target_size, max_chunk_age</span>',
+        run: function (ctx, done) {
+          // bar fills, then "shrinks" (compression), then flies to storage
+          d3.select('#wp-bar').transition().duration(dur(500)).attr('width', 52)
+            .transition().duration(dur(500)).attr('width', 8).attr('fill', C.green)
+            .on('end', function () {
+              d3.select('#e-is').classed('active', true);
+              pulse(ctx.svg, ['ing2', 'storage']);
+              flyDot(ctx.svg, N.ing2, N.storage, { ms: 900 }, done);
+            });
+        }
+      },
+      {
+        title: 'BoltDB Shipper — the index write',
+        html: '<div class="substep">Index entry → local BoltDB file: <span class="mono">{labels → chunk location}</span></div>' +
+              '<div class="substep">~1 minute later: the .db file ships to object storage</div>' +
+              '<p style="margin:0.4rem 0 0">Each ingester writes its <strong>own</strong> daily BoltDB file. 3 ingesters × 30 days = <strong>90 index files</strong> in S3 — remember this fragmentation, it stars in Chapter 5.</p>' +
+              '<span class="badge-source">Source: grafana/loki/pkg/storage/stores/shipper/boltdb/ — sync interval ~1 min</span>',
+        run: function (ctx, done) {
+          d3.select('#e-ish').classed('active', true);
+          pulse(ctx.svg, ['shipper']);
+          flyDot(ctx.svg, N.ing2, N.shipper, { ms: 700, color: C.purple }, function () {
+            d3.select('#e-ss').classed('active', true);
+            pulse(ctx.svg, ['shipper', 'storage']);
+            flyDot(ctx.svg, N.shipper, N.storage, { ms: 900, color: C.purple }, done);
+          });
+        }
+      },
+      {
+        title: 'Quorum acknowledged — success returns',
+        html: '<p style="margin:0">As soon as ⌈n/2⌉+1 = 2 of the 3 ingesters acknowledged (back in step 4), the Distributor returned <span class="mono" style="color:var(--accent-green)">204 No Content</span> to Promtail. The flush and index shipping you just watched happen <em>asynchronously, minutes to hours later</em> — the client never waits for storage.</p>' +
+              '<span class="badge-source">Source: grafana/loki/pkg/distributor/distributor.go — quorum write</span>',
+        run: function (ctx, done) {
+          pulse(ctx.svg, ['dist', 'promtail']);
+          flyDot(ctx.svg, N.dist, N.promtail, { ms: 700, color: C.green }, done);
+        }
+      }
+    ];
+
+    makeStepper({
+      svgId: 'wp-svg', playId: 'wp-play', pauseId: 'wp-pause', nextId: 'wp-next',
+      resetId: 'wp-reset', counterId: 'wp-counter', panelId: 'wp-panel',
+      steps: STEPS, build: build
+    });
+  })();
+
+  // ============================================================
+  // --- Section B: Read / Query Path Diagram ---
+  // Source: https://grafana.com/docs/loki/latest/get-started/components/ (read path)
+  // ============================================================
+  (function () {
+    var N;
+    var TIP_QF = 'Role: Query accelerator in front of queriers\nType: Stateless\nSplits queries by time (split_queries_by_interval)\nCaches query results; aligns queries for cache hits\nSource: grafana/loki/pkg/lokifrontend/';
+    var TIP_QS = 'Role: Decouples the query queue from execution\nQueriers pull work from the scheduler queue\nLets Query Frontend and Queriers scale independently\nSource: grafana/loki/pkg/scheduler/';
+    var TIP_Q = 'Role: Executes LogQL sub-queries\nFetches recent data from Ingesters AND historical chunks from object storage\nDeduplicates results (replication factor means duplicates exist)\nType: Stateless\nSource: grafana/loki/pkg/querier/';
+    var TIP_IG = 'Role: Caches + serves index lookups\nDownloads BoltDB files from object storage to a local cache\nWithout it, every querier hammers object storage for index files\nModes: simple or ring\nSource: grafana/loki/pkg/indexgateway/';
+
+    function build(svg) {
+      N = {
+        grafana: { id: 'grafana', x: 85,  y: 235, label: 'Grafana\n/ Client', cls: 'hex-read' },
+        qf:      { id: 'qf',      x: 255, y: 235, label: 'Query\nFrontend', sub: 'splits by time', cls: 'hex-read', tip: TIP_QF },
+        qs:      { id: 'qs',      x: 420, y: 235, label: 'Query\nScheduler', sub: 'queue', cls: 'hex-read', tip: TIP_QS },
+        q1:      { id: 'q1',      x: 575, y: 130, label: 'Querier 1', cls: 'hex-read', tip: TIP_Q },
+        q2:      { id: 'q2',      x: 575, y: 340, label: 'Querier 2', cls: 'hex-read', tip: TIP_Q },
+        ing:     { id: 'ing',     x: 790, y: 75,  label: 'Ingesters', sub: 'recent ~2h' },
+        ig:      { id: 'ig',      x: 790, y: 235, label: 'Index\nGateway', sub: 'BoltDB cache', tip: TIP_IG },
+        storage: { id: 'storage', x: 790, y: 395, label: 'Object\nStorage', sub: 'chunks' }
+      };
+      drawEdge(svg, N.grafana, N.qf, 'r-gq');
+      drawEdge(svg, N.qf, N.qs, 'r-fs');
+      drawEdge(svg, N.qs, N.q1, 'r-s1');
+      drawEdge(svg, N.qs, N.q2, 'r-s2');
+      drawEdge(svg, N.q1, N.ing, 'r-1i');
+      drawEdge(svg, N.q1, N.ig, 'r-1g');
+      drawEdge(svg, N.q2, N.ig, 'r-2g');
+      drawEdge(svg, N.q2, N.storage, 'r-2s');
+      drawEdge(svg, N.q1, N.storage, 'r-1s');
+      Object.keys(N).forEach(function (k) { drawHex(svg, N[k]); });
+      return { svg: svg };
+    }
+
+    var STEPS = [
+      {
+        title: 'A LogQL query is typed',
+        html: '<div class="substep mono">{app="nginx", env="prod"} |= "error" &nbsp;·&nbsp; last 6 hours</div>' +
+              '<p style="margin:0.4rem 0 0">A user in Grafana (or <code>logcli</code>) sends the query to Loki\'s query API.</p>',
+        run: function (ctx, done) { pulse(ctx.svg, ['grafana']); setTimeout(done, dur(500)); }
+      },
+      {
+        title: 'Query Frontend splits by time',
+        html: '<div class="substep">6h query → <strong>6 × 1h sub-queries</strong> (split_queries_by_interval = 1h)</div>' +
+              '<div class="substep">Each sub-query is pushed onto the Query Scheduler queue</div>' +
+              '<p style="margin:0.4rem 0 0"><em>Why split?</em> Six small queries running in parallel finish far sooner than one big one — and each 1h slice is independently cacheable.</p>' +
+              '<span class="badge-source">Source: grafana/loki/pkg/lokifrontend/ — query splitting</span>',
+        run: function (ctx, done) {
+          d3.select('#r-gq').classed('active-blue', true);
+          pulse(ctx.svg, ['qf']);
+          flyDot(ctx.svg, N.grafana, N.qf, { ms: 700, color: C.blue }, done);
+        }
+      },
+      {
+        title: 'Scheduler dispatches to Queriers',
+        html: '<p style="margin:0">Queriers <em>pull</em> work from the scheduler queue when they have capacity — 6 sub-queries land 3-and-3 on our two queriers. Pull-based dispatch means a slow querier never gets overloaded by pushes.</p>' +
+              '<span class="badge-source">Source: grafana/loki/pkg/scheduler/</span>',
+        run: function (ctx, done) {
+          d3.select('#r-fs').classed('active-blue', true);
+          d3.select('#r-s1').classed('active-blue', true);
+          d3.select('#r-s2').classed('active-blue', true);
+          pulse(ctx.svg, ['qs', 'q1', 'q2']);
+          flyDot(ctx.svg, N.qf, N.qs, { ms: 500, color: C.blue }, function () {
+            var n = 0, total = 6;
+            for (var i = 0; i < total; i++) {
+              (function (i) {
+                setTimeout(function () {
+                  flyDot(ctx.svg, N.qs, i % 2 ? N.q2 : N.q1, { ms: 550, color: C.blue, r: 5 },
+                    function () { if (++n === total) done(); });
+                }, dur(i * 120));
+              })(i);
+            }
+          });
+        }
+      },
+      {
+        title: 'Each Querier looks in two places at once',
+        html: '<div class="substep">↑ Ask <strong>Ingesters</strong>: logs from the last ~2h that are still in memory, not yet flushed</div>' +
+              '<div class="substep">→ Ask <strong>Index Gateway</strong>: which chunks in storage match these labels + time range?</div>' +
+              '<p style="margin:0.4rem 0 0"><em>Why both?</em> Recent data only exists in ingester memory; historical data only exists in object storage. A correct answer needs the union.</p>',
+        run: function (ctx, done) {
+          d3.select('#r-1i').classed('active-blue', true);
+          d3.select('#r-1g').classed('active-blue', true);
+          d3.select('#r-2g').classed('active-blue', true);
+          pulse(ctx.svg, ['ing', 'ig']);
+          var n = 0;
+          flyDot(ctx.svg, N.q1, N.ing, { ms: 700, color: C.blue, r: 5 }, function () { if (++n === 3) done(); });
+          flyDot(ctx.svg, N.q1, N.ig, { ms: 700, color: C.blue, r: 5 }, function () { if (++n === 3) done(); });
+          flyDot(ctx.svg, N.q2, N.ig, { ms: 700, color: C.blue, r: 5 }, function () { if (++n === 3) done(); });
+        }
+      },
+      {
+        title: 'Index Gateway: BoltDB lookup',
+        html: '<div class="substep mono">app=nginx → [chunk_a, chunk_b, chunk_c, chunk_d, …]</div>' +
+              '<div class="substep mono">AND env=prod → <strong>[chunk_a, chunk_c]</strong></div>' +
+              '<p style="margin:0.4rem 0 0">The gateway scans its locally cached BoltDB files — one B-tree scan <em>per label</em>, then an in-memory intersection. (Chapter 4 walks through this byte by byte; Chapter 5 shows why it gets expensive.)</p>' +
+              '<span class="badge-source">Source: grafana/loki/pkg/storage/stores/shipper/boltdb/</span>',
+        run: function (ctx, done) {
+          pulse(ctx.svg, ['ig']);
+          flyDot(ctx.svg, N.ig, N.q1, { ms: 600, color: C.blue, r: 5 }, function () {
+            flyDot(ctx.svg, N.ig, N.q2, { ms: 600, color: C.blue, r: 5 }, done);
+          });
+        }
+      },
+      {
+        title: 'Fetch chunks from Object Storage',
+        html: '<p style="margin:0">The queriers download <span class="mono">chunk_a</span> and <span class="mono">chunk_c</span> from S3 — and <em>only</em> those two, because the index already narrowed it down. Bytes flow back in orange.</p>',
+        run: function (ctx, done) {
+          d3.select('#r-1s').classed('active', true);
+          d3.select('#r-2s').classed('active', true);
+          pulse(ctx.svg, ['storage', 'q1', 'q2']);
+          var n = 0;
+          flyDot(ctx.svg, N.storage, N.q1, { ms: 800, color: C.orange }, function () { if (++n === 2) done(); });
+          flyDot(ctx.svg, N.storage, N.q2, { ms: 800, color: C.orange }, function () { if (++n === 2) done(); });
+        }
+      },
+      {
+        title: 'Decompress and filter',
+        html: '<div class="substep">Decompress: <strong>11KB → 128KB</strong></div>' +
+              '<div class="substep">Test every line against <span class="mono">|= "error"</span> → <strong>3 matching lines</strong></div>' +
+              '<p style="margin:0.4rem 0 0"><em>This is Loki\'s bet in action:</em> the index found the right chunks instantly; the content search inside them is a brute-force scan — cheap, because labels already shrank the haystack.</p>',
+        run: function (ctx, done) { pulse(ctx.svg, ['q1', 'q2']); setTimeout(done, dur(800)); }
+      },
+      {
+        title: 'Merge, deduplicate, return',
+        html: '<p style="margin:0">All 6 sub-queries return to the Query Frontend, which <strong>merges</strong> them, <strong>deduplicates</strong> (replication factor 3 means the same line can come back from multiple ingesters), <strong>sorts by timestamp</strong>, and hands the result to Grafana.</p>' +
+              '<span class="badge-source">Source: grafana/loki/pkg/lokifrontend/ — result merging</span>',
+        run: function (ctx, done) {
+          pulse(ctx.svg, ['qf', 'grafana']);
+          flyDot(ctx.svg, N.q1, N.qf, { ms: 600, color: C.green, r: 5 }, function () {
+            flyDot(ctx.svg, N.q2, N.qf, { ms: 600, color: C.green, r: 5 }, function () {
+              flyDot(ctx.svg, N.qf, N.grafana, { ms: 600, color: C.green }, done);
+            });
+          });
+        }
+      }
+    ];
+
+    makeStepper({
+      svgId: 'rp-svg', playId: 'rp-play', pauseId: 'rp-pause', nextId: 'rp-next',
+      resetId: 'rp-reset', counterId: 'rp-counter', panelId: 'rp-panel',
+      steps: STEPS, build: build
+    });
+  })();
+
+  // ============================================================
+  // --- Section C: Time-range splitting slider ---
+  // split_queries_by_interval = 1h
+  // ============================================================
+  (function () {
+    var RANGES = [
+      { label: '1 hour', shards: 1 },
+      { label: '6 hours', shards: 6 },
+      { label: '1 day', shards: 24 },
+      { label: '7 days', shards: 168 }
+    ];
+    var MAX_SQUARES = S.isMobile() ? 36 : 72; // visual cap; real count shown as text
+    var slider = document.getElementById('ts-slider');
+    var out = document.getElementById('ts-out');
+    var box = document.getElementById('ts-box');
+    var lab = document.getElementById('ts-label');
+    var note = document.getElementById('ts-note');
+
+    function render() {
+      var r = RANGES[+slider.value];
+      lab.textContent = r.label;
+      out.innerHTML = r.label + ' &divide; 1h interval = <strong style="color:var(--accent-blue)">' + r.shards + ' sub-quer' + (r.shards === 1 ? 'y' : 'ies') + '</strong>';
+      var show = Math.min(r.shards, MAX_SQUARES);
+      var html = '';
+      for (var i = 0; i < show; i++) html += '<span class="shard-sq"></span>';
+      box.innerHTML = html;
+      note.textContent = (r.shards > show ? 'Showing ' + show + ' of ' + r.shards + ' sub-queries. ' : '') +
+        'Each sub-query is then ALSO sharded for parallelism — in Loki 2.x that shard factor is a fixed config value, no matter how big or small the sub-query is. Chapter 5 shows why that hurts.';
+    }
+    slider.addEventListener('input', render);
+    render();
+  })();
+
+  // ============================================================
+  // --- Section D: Component flip-card grid ---
+  // Backs summarize official component docs.
+  // Source: https://grafana.com/docs/loki/latest/get-started/components/
+  // ============================================================
+  (function () {
+    var CARDS = [
+      {
+        name: 'Distributor', icon: '⬡',
+        front: 'Stateless entry point that validates, hashes, and fans out every incoming log stream.',
+        back: '<p><strong>Stateless</strong> (K8s Deployment — scale freely). Validates every push: label count (max 30 in 2.x), label name format, line size, timestamp sanity.</p><p>Hashes sorted labels with FNV32 to a stream fingerprint, looks the hash up on the memberlist ring, and forwards the stream to <em>replication_factor</em> ingesters (default 3), returning success after quorum ⌈n/2⌉+1 acks.</p><span class="src">Source: grafana/loki/pkg/distributor/distributor.go</span>'
+      },
+      {
+        name: 'Ingester', icon: '⬢',
+        front: 'Stateful buffer that holds in-memory chunks per stream and flushes them to storage.',
+        back: '<p><strong>Stateful</strong> (K8s StatefulSet — stable identity + disk for the WAL). One open chunk per stream: open → filling → full → flushing → flushed.</p><p>Every append also hits the WAL (since Loki 2.1) so a crash replays cleanly. Flush triggers: max_chunk_age (2h), chunk_target_size (1.5MB), idle timeout, shutdown.</p><span class="src">Source: grafana/loki/pkg/ingester/ingester.go</span>'
+      },
+      {
+        name: 'Query Frontend', icon: '⬡',
+        front: 'Stateless query accelerator that splits large queries into parallel sub-queries and caches results.',
+        back: '<p><strong>Stateless.</strong> Splits queries by time interval (split_queries_by_interval), aligns boundaries so identical sub-queries hit the results cache, retries failed sub-queries, and merges + deduplicates + sorts all partial results.</p><p>Stateless is fine here because the queue can live in the Query Scheduler.</p><span class="src">Source: grafana/loki/pkg/lokifrontend/</span>'
+      },
+      {
+        name: 'Query Scheduler', icon: '⬡',
+        front: 'Decouples the query queue from execution, letting Query Frontend and Queriers scale independently.',
+        back: '<p>Holds the sub-query queue that would otherwise live inside the Query Frontend. Queriers connect and <em>pull</em> work when free — no pushes onto a busy querier.</p><p>Optional in small clusters (the frontend can queue internally); recommended once you run multiple frontends, otherwise each frontend has its own blind queue.</p><span class="src">Source: grafana/loki/pkg/scheduler/</span>'
+      },
+      {
+        name: 'Querier', icon: '⬡',
+        front: 'Executes LogQL sub-queries by fetching data from both in-memory ingesters and object storage.',
+        back: '<p><strong>Stateless.</strong> For each sub-query: asks ingesters for recent unflushed data, asks the index for chunk refs, fetches those chunks from object storage, decompresses, applies filters/parsers, and streams results back.</p><p>Deduplicates identical entries — with replication factor 3 the same line may exist in 3 ingesters.</p><span class="src">Source: grafana/loki/pkg/querier/</span>'
+      },
+      {
+        name: 'Compactor', icon: '⬢',
+        front: 'Merges the many small per-ingester index files into one efficient file per day and handles log retention.',
+        back: '<p>Each ingester ships its <em>own</em> daily BoltDB file → dozens of fragments per day. The Compactor downloads them, merges into a single file per table/day, re-uploads, and deletes the fragments.</p><p>Runs as a <strong>singleton</strong>. Also enforces retention: deletes expired chunks and index entries.</p><span class="src">Source: grafana/loki/pkg/compactor/</span>'
+      },
+      {
+        name: 'Index Gateway', icon: '⬢',
+        front: 'Caches and serves index queries so Queriers don’t each independently hammer object storage for index files.',
+        back: '<p>Downloads BoltDB index files to a local cache and answers "which chunks match these labels?" for all queriers — turning N queriers × M index files of downloads into one shared cache.</p><p><strong>Simple mode:</strong> every gateway holds everything. <strong>Ring mode:</strong> gateways shard the index space (needs stable identity → StatefulSet).</p><span class="src">Source: grafana/loki/pkg/indexgateway/</span>'
+      },
+      {
+        name: 'Ruler', icon: '⬢',
+        front: 'Evaluates Loki alerting and recording rules on a schedule, similar to Prometheus’s rule evaluation.',
+        back: '<p>Loads rule groups (from object storage or local files) and evaluates LogQL expressions on an interval, firing alerts to Alertmanager or writing recording-rule results.</p><p>Multiple rulers shard rule groups across a ring. <strong>Remote evaluation mode</strong> delegates execution to the Query Frontend to benefit from splitting + caching.</p><span class="src">Source: grafana/loki/pkg/ruler/</span>'
+      }
+    ];
+
+    var grid = document.getElementById('cards');
+    var html = '';
+    CARDS.forEach(function (c, i) {
+      html +=
+        '<div class="flip-card reveal" role="button" tabindex="0" aria-label="' + c.name + ' details — press Enter to flip" data-i="' + i + '">' +
+        '  <div class="flip-inner">' +
+        '    <div class="flip-front">' +
+        '      <div style="font-size:1.6rem;color:var(--accent-purple)" aria-hidden="true">' + c.icon + '</div>' +
+        '      <h3 class="mt-0" style="margin-bottom:0.3rem">' + c.name + '</h3>' +
+        '      <p class="text-secondary" style="font-size:0.88rem">' + c.front + '</p>' +
+        '      <span class="flip-hint">tap to flip ↻</span>' +
+        '    </div>' +
+        '    <div class="flip-back">' +
+        '      <h3 class="mt-0" style="margin-bottom:0.3rem;font-size:1rem">' + c.name + '</h3>' + c.back +
+        '    </div>' +
+        '  </div>' +
+        '</div>';
+    });
+    grid.innerHTML = html;
+    grid.addEventListener('click', function (e) {
+      var card = e.target.closest('.flip-card');
+      if (card) card.classList.toggle('flipped');
+    });
+    grid.addEventListener('keydown', function (e) {
+      if ((e.key === 'Enter' || e.key === ' ') && e.target.classList.contains('flip-card')) {
+        e.preventDefault();
+        e.target.classList.toggle('flipped');
+      }
+    });
+    S.onVisible('#cards .reveal', { enter: function (el) { el.classList.add('visible'); }, once: true, threshold: 0.05 });
+  })();
+  </script>
+</body>
+</html>

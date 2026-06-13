@@ -1,0 +1,937 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Ch 2: The Log Lifecycle — Loki, Inside Out</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="./styles.css">
+  <!-- CDN libs used by THIS chapter only: D3 (journey map + path diagram), Popper+Tippy (source tooltips) -->
+  <script src="https://cdn.jsdelivr.net/npm/d3@7/dist/d3.min.js"></script>
+  <script src="https://unpkg.com/@popperjs/core@2/dist/umd/popper.min.js"></script>
+  <script src="https://unpkg.com/tippy.js@6/dist/tippy-bundle.umd.min.js"></script>
+  <style>
+    /* ---------- chapter-specific styles ---------- */
+
+    /* Journey map: fixed-width SVG inside a touch-scrollable strip */
+    .journey-scroll {
+      overflow-x: auto;
+      -webkit-overflow-scrolling: touch;
+      padding-bottom: 0.5rem;
+      margin-top: 0.4rem;
+    }
+    .journey-scroll svg { max-width: none; } /* override .viz svg shrink — track must scroll, not squish */
+    .jhex { cursor: pointer; }
+    .jhex:focus { outline: none; }
+    .jhex:focus .hex-tile { stroke: var(--accent-blue); stroke-width: 2.5; }
+    .hex-visited { fill: rgba(249, 115, 22, 0.08); }
+    .jnum {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      font-weight: 500;
+      fill: var(--text-secondary);
+      text-anchor: middle;
+    }
+    .jhex.station-active .jnum { fill: var(--accent-orange); }
+    .journey-track { stroke: var(--border); stroke-width: 3; }
+    .journey-progress { stroke: var(--accent-orange); stroke-width: 3; stroke-opacity: 0.65; }
+    .comet-dot { fill: var(--accent-orange); }
+
+    .journey-ticker {
+      font-family: var(--font-mono);
+      font-size: 0.82rem;
+      color: var(--accent-orange);
+      min-height: 1.5em;
+      margin-top: 0.5rem;
+    }
+
+    /* Explanation panel internals */
+    .panel-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+    .panel-head h3 { margin: 0; font-size: 1.15rem; flex-basis: 100%; }
+    .explain-panel ul { margin: 0.7rem 0; padding-left: 1.2rem; }
+    .explain-panel li { margin: 0.3rem 0; }
+    .station-visual {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 0.9rem 1rem;
+      margin: 0.9rem 0;
+      overflow-x: auto;
+    }
+    .mini-mono { font-family: var(--font-mono); font-size: 0.78rem; color: var(--text-secondary); line-height: 1.7; }
+    .mini-mono .hl { color: var(--accent-orange); }
+    .mini-mono .hl-blue { color: var(--accent-blue); }
+    .mini-mono .hl-green { color: var(--accent-green); }
+    .mini-mono .hl-purple { color: var(--accent-purple); }
+
+    /* Station 1: fake terminal */
+    .term { background: #0a0d12; border: 1px solid var(--border); border-radius: var(--radius-sm); max-width: 560px; }
+    .term-bar {
+      font-family: var(--font-mono); font-size: 0.7rem; color: var(--text-muted);
+      border-bottom: 1px solid var(--border); padding: 0.3rem 0.7rem;
+    }
+    .term pre { background: none; border: none; margin: 0; padding: 0.6rem 0.8rem; font-size: 0.76rem; line-height: 1.7; }
+    .term .hl-line { color: var(--accent-orange); }
+
+    /* Station 2: log line + label chips */
+    .logline {
+      font-family: var(--font-mono); font-size: 0.78rem; color: var(--text-primary);
+      background: var(--surface-raised); border: 1px solid var(--border);
+      border-radius: var(--radius-sm); padding: 0.45rem 0.7rem; display: inline-block; margin-bottom: 0.5rem;
+    }
+
+    /* Station 5: chunk fill bar */
+    .chunkbar {
+      height: 16px; max-width: 440px; background: var(--bg);
+      border: 1px solid var(--border); border-radius: 8px; overflow: hidden; margin: 0.5rem 0;
+    }
+    .chunkfill {
+      height: 100%; width: 0;
+      background: linear-gradient(90deg, rgba(249,115,22,0.55), var(--accent-orange));
+      transition: width 1.1s ease;
+    }
+
+    /* Station 9: split blocks */
+    .split-blocks { display: flex; flex-wrap: wrap; gap: 3px; margin: 0.5rem 0; max-width: 460px; }
+    .split-blocks span {
+      width: 17px; height: 13px; border-radius: 2px;
+      background: rgba(56, 189, 248, 0.22); border: 1px solid var(--accent-blue);
+    }
+
+    /* Station 10: result lines */
+    .result-line { font-family: var(--font-mono); font-size: 0.76rem; padding: 0.15rem 0; }
+    .result-line.dim { color: var(--text-muted); }
+    .result-line.match { color: var(--accent-orange); }
+
+    /* Era split cards (station 7) */
+    .era-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 0.8rem; }
+    @media (max-width: 700px) { .era-cols { grid-template-columns: 1fr; } }
+    .era-col { border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 0.7rem 0.9rem; }
+    .era-col.p2 { border-color: rgba(167, 139, 250, 0.55); }
+    .era-col.p3 { border-color: rgba(52, 211, 153, 0.55); }
+    .era-col .label { display: block; margin-bottom: 0.3rem; }
+    .era-col.p2 .label { color: var(--accent-purple); }
+    .era-col.p3 .label { color: var(--accent-green); }
+
+    /* Big-picture diagram */
+    #bigpicture-viz svg { width: 100%; height: auto; }
+    .bp-edge { stroke: var(--border); stroke-width: 2; fill: none; }
+    .bp-edge.read { stroke: rgba(56, 189, 248, 0.45); }
+    .bp-edge.dashed { stroke-dasharray: 5 5; }
+    .bp-sub { font-family: var(--font-mono); font-size: 9px; fill: var(--text-secondary); text-anchor: middle; }
+    .bp-dot-w { fill: var(--accent-orange); filter: drop-shadow(0 0 4px rgba(249,115,22,0.8)); }
+    .bp-dot-r { fill: var(--accent-blue); filter: drop-shadow(0 0 4px rgba(56,189,248,0.8)); }
+    .bp-legend { display: flex; gap: 1.2rem; flex-wrap: wrap; margin-top: 0.4rem; font-size: 0.8rem; color: var(--text-secondary); }
+    .bp-legend .dotkey { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 0.35rem; vertical-align: -1px; }
+  </style>
+</head>
+<body data-chapter="2">
+  <div id="site-nav"></div>
+  <main class="container">
+    <div class="page-nav" data-page-nav></div>
+
+    <header class="chapter-header">
+      <p class="chapter-kicker">Chapter 2 of 10</p>
+      <h1>The Log Lifecycle</h1>
+      <p class="lead">
+        Follow one log line — from the moment your application prints it to stdout, through every
+        Loki component, into object storage, and back out again as a query result. This journey is
+        the mental model that makes everything in chapters 3&ndash;10 click.
+      </p>
+    </header>
+
+    <!-- ===================== Intro ===================== -->
+    <section class="section reveal">
+      <p>
+        Loki's entire design follows from one decision: <strong>index only the labels, never the log
+        content</strong>. Every station below exists either to get a log line safely into cheap object
+        storage, or to find it again later using nothing but a tiny label index. Keep that in mind at
+        every stop.
+      </p>
+      <div class="callout insight">
+        <div class="callout-title">How to read this chapter</div>
+        Step through the 10 stations with the <strong>Next</strong> button. Each station highlights on
+        the track and explains what happens to our log line there. Once you've visited all 10, replay
+        the whole trip as one continuous animation.
+      </div>
+    </section>
+
+    <!-- ===================== Journey Map (centerpiece) ===================== -->
+    <section class="section" id="journey-section">
+      <h2>The Journey Map — 10 Stations</h2>
+      <p class="text-secondary">
+        Our traveler: <code>level=error msg=inventory_failed sku=A-1290</code>, printed by a checkout
+        service. Tap any station to jump to it. The track scrolls sideways on small screens.
+      </p>
+
+      <div class="viz" id="journey-viz">
+        <div class="viz-controls">
+          <button class="btn" id="j-prev" aria-label="Previous station">&larr; Prev</button>
+          <button class="btn btn-primary" id="j-next" aria-label="Next station">Next &rarr;</button>
+          <button class="btn" id="j-reset" aria-label="Reset journey to station 1">Reset</button>
+          <button class="btn btn-primary hidden" id="j-journey" aria-label="Play the complete journey animation">&#9654; Complete Journey</button>
+        </div>
+        <div class="journey-scroll" id="journey-scroll">
+          <div id="journey-map"></div>
+        </div>
+        <div class="journey-ticker" id="journey-ticker" aria-live="polite"></div>
+        <div class="explain-panel" id="journey-panel" aria-live="polite"></div>
+        <p class="viz-caption">
+          The write path (stations 1&ndash;8) moves data right; the read path (stations 9&ndash;10, blue)
+          finds it again. The glowing orange dot is our log line in motion.
+        </p>
+      </div>
+    </section>
+
+    <!-- ===================== Big picture loop diagram ===================== -->
+    <section class="section reveal">
+      <h2>Zoom Out: Two Paths, One Store</h2>
+      <p>
+        Squint at the journey and it collapses into two independent pipelines that meet only at object
+        storage. The <span class="data-active">write path</span> never waits for the
+        <span class="path-read">read path</span>, and vice versa — that is why Loki components scale
+        independently (chapter 10 builds on this).
+      </p>
+      <div class="viz" id="bigpicture-viz">
+        <div id="bigpicture-map"></div>
+        <div class="bp-legend">
+          <span><span class="dotkey" style="background:#f97316"></span>write path — log data flowing in</span>
+          <span><span class="dotkey" style="background:#38bdf8"></span>read path — queries flowing out</span>
+          <span><span style="font-family:var(--font-mono)">- - -</span>&nbsp;queriers also ask ingesters for recent, un-flushed data</span>
+        </div>
+        <p class="viz-caption">
+          Hover or tap a hexagon for its role and source reference. Animation runs only while visible
+          and pauses automatically when this section scrolls away.
+        </p>
+      </div>
+      <div class="callout">
+        <div class="callout-title">Foreshadowing</div>
+        Stations 7 (index write) is where the two Loki eras diverge: <span class="era-2x">Loki 2.x
+        wrote BoltDB files</span>, <span class="era-3x">Loki 3.x writes TSDB blocks</span>. Chapters
+        3&ndash;6 are entirely about that fork in the road.
+      </div>
+    </section>
+
+    <!-- ===================== Data shapes ===================== -->
+    <section class="section reveal">
+      <h2>The Shape of Data at Each Stage</h2>
+      <p>
+        The same bytes wear three different costumes on this trip. Tap each card to flip it.
+      </p>
+      <div class="card-grid">
+        <div class="flip-card" tabindex="0" role="button" aria-pressed="false" aria-label="Flip card: Stream">
+          <div class="flip-inner">
+            <div class="flip-front">
+              <p class="label">Costume #1</p>
+              <h3 class="mt-0">Stream</h3>
+              <p class="text-secondary">The unit of identity. Tap to flip.</p>
+            </div>
+            <div class="flip-back">
+              <p class="label">Stream</p>
+              <p>A unique <strong>label set</strong> plus its time-ordered log entries.
+              <code>{app="checkout", env="prod"}</code> is one stream; change any label value and you
+              have created a brand-new stream.</p>
+              <p class="text-secondary">Identified by a fingerprint hash of its sorted labels.</p>
+            </div>
+          </div>
+        </div>
+        <div class="flip-card" tabindex="0" role="button" aria-pressed="false" aria-label="Flip card: Chunk">
+          <div class="flip-inner">
+            <div class="flip-front">
+              <p class="label">Costume #2</p>
+              <h3 class="mt-0">Chunk</h3>
+              <p class="text-secondary">The unit of storage. Tap to flip.</p>
+            </div>
+            <div class="flip-back">
+              <p class="label">Chunk</p>
+              <p>A compressed batch of one stream's entries over a time window. Filled in ingester
+              memory, flushed to object storage at <code>~1.5&nbsp;MB</code> or <code>2h</code> of age.</p>
+              <p class="text-secondary">Immutable once written — the only "big" data Loki stores.</p>
+            </div>
+          </div>
+        </div>
+        <div class="flip-card" tabindex="0" role="button" aria-pressed="false" aria-label="Flip card: Index entry">
+          <div class="flip-inner">
+            <div class="flip-front">
+              <p class="label">Costume #3</p>
+              <h3 class="mt-0">Index Entry</h3>
+              <p class="text-secondary">The unit of findability. Tap to flip.</p>
+            </div>
+            <div class="flip-back">
+              <p class="label">Index entry</p>
+              <p>A tiny pointer: <code>labels + time range &rarr; chunk reference</code>. Stored in
+              <span class="era-2x">BoltDB files (2.x)</span> or <span class="era-3x">TSDB blocks
+              (3.x)</span>. It never contains log text.</p>
+              <p class="text-secondary">Small index + big chunks = Loki's cost equation.</p>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="table-wrap">
+        <table class="data-table">
+          <caption class="sr-only">Typical data sizes at each stage of the log lifecycle</caption>
+          <thead>
+            <tr><th>Stage</th><th>Unit</th><th>Typical size</th><th>Lives in</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>1. App emits</td><td>one log line</td><td>50&ndash;500 B</td><td>container stdout</td></tr>
+            <tr><td>2&ndash;3. Agent batches</td><td>push batch</td><td>&le; ~1 MB / ~1 s (Promtail defaults)</td><td>agent buffer &rarr; HTTP body</td></tr>
+            <tr><td>5. Ingester holds</td><td>head chunk per stream</td><td>grows toward 1.5 MB target</td><td>ingester RAM + WAL on disk</td></tr>
+            <tr><td>8. Storage keeps</td><td>chunk object</td><td>&asymp; 1.5 MB compressed</td><td>object storage <code>chunks/</code></td></tr>
+            <tr><td>7&ndash;8. Index points</td><td>index entry</td><td>bytes per chunk</td><td><span class="era-2x">BoltDB file</span> / <span class="era-3x">TSDB block</span></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <span class="badge-source">Source: Loki &amp; Promtail configuration defaults — grafana.com/docs/loki/latest/configure/</span>
+    </section>
+
+    <!-- ===================== Wrap-up ===================== -->
+    <section class="section reveal">
+      <h2>You Now Have the Map</h2>
+      <p>
+        Every later chapter zooms into one stretch of this journey: chapter 3 unpacks stations 4&ndash;8
+        as the full Loki 2.x architecture, chapter 4 dissects the chunk and BoltDB formats at byte
+        level, and chapter 9 lives entirely inside stations 9&ndash;10.
+      </p>
+      <div class="callout era3">
+        <div class="callout-title">Next stop</div>
+        Chapter 3 rebuilds stations 4&ndash;8 as a complete microservices diagram — distributors, the
+        hash ring, ingesters and the BoltDB Shipper — the way Loki 2.x actually ran in production.
+      </div>
+    </section>
+
+    <div class="page-nav" data-page-nav></div>
+  </main>
+  <div id="site-footer"></div>
+  <script src="./nav.js"></script>
+  <script>
+  // ============================================================
+  // CHAPTER 2 — The Log Lifecycle
+  // ============================================================
+
+  // --- Section A: The 10-station Journey Map ---
+  // Source: https://grafana.com/docs/loki/latest/get-started/architecture/ (write/read paths)
+  // Source: https://grafana.com/docs/loki/latest/reference/loki-http-api/ (push endpoint)
+  // Source: grafana/loki pkg/distributor/distributor.go (fnv32a stream token)
+  // Source: grafana/loki pkg/ingester/ (chunk lifecycle, WAL)
+  var JOURNEY = (function () {
+    'use strict';
+    var S = window.LokiShared;
+
+    // ----- documented constants -----
+    var MAX_CHUNK_AGE_MS = 7200000;    // 2 hours — default max_chunk_age
+                                       // Source: https://grafana.com/docs/loki/latest/configure/
+    var REPLICATION_FACTOR = 3;        // default replication_factor
+                                       // Source: https://grafana.com/docs/loki/latest/configure/
+    var CHUNK_TARGET_SIZE = 1572864;   // 1.5 MB — default chunk_target_size
+                                       // Source: https://grafana.com/docs/loki/latest/configure/
+    var HOP_MS = 450;                  // dot hop duration between adjacent stations
+    var JOURNEY_MS = 5000;             // complete-journey animation duration (~5 s per spec)
+    var TRAIL_LEN = 14;                // comet tail samples
+
+    // ----- station content -----
+    var STATIONS = [
+      {
+        short: 'APP', sub: '1 · Your App', title: 'Your App', comp: 'Any application or container',
+        tip: 'The app just prints to stdout — it never knows Loki exists.',
+        bullets: [
+          'The application writes a line to <strong>stdout/stderr</strong> (or a log file) — plain text or JSON, no Loki-specific format required.',
+          'The container runtime captures stdout into a file such as <code>/var/log/pods/&hellip;</code>.',
+          'No SDK, no buffering, no labels yet — the app is completely Loki-unaware.'
+        ],
+        visual:
+          '<div class="term"><div class="term-bar">checkout-7d9f — stdout</div><pre>' +
+          'level=info  msg=checkout_started user=4521\n' +
+          'level=info  msg=payment_ok amount=49.99\n' +
+          '<span class="hl-line">level=error msg=inventory_failed sku=A-1290   &larr; our log line</span></pre></div>',
+        source: 'Source: grafana.com/docs/loki — send data overview; 12factor.net/logs',
+        why: 'Twelve-factor logging: an app treats its logs as an event stream and never handles routing or storage. Because collection is the platform&rsquo;s job, any app in any language works with Loki unchanged.'
+      },
+      {
+        short: 'AGENT', sub: '2 · Agent', title: 'Agent (Promtail / Alloy)', comp: 'Promtail (legacy) or Grafana Alloy',
+        tip: 'Tails files, attaches labels, batches lines into streams.',
+        bullets: [
+          'Tails log files / journald / stdin according to its <strong>scrape config</strong>.',
+          'Attaches <strong>labels</strong> from static config and service discovery (relabel rules): <code>app</code>, <code>env</code>, <code>pod</code>&hellip;',
+          'Groups entries with an identical label set into a <strong>stream</strong>, then batches streams for pushing (Promtail defaults: ~1&nbsp;MB batch or 1&nbsp;s wait).'
+        ],
+        visual:
+          '<div class="logline">level=error msg=inventory_failed sku=A-1290</div>' +
+          '<div><span class="chip orange">app="checkout"</span><span class="chip orange">env="prod"</span>' +
+          '<span class="chip orange">pod="checkout-7d9f"</span></div>' +
+          '<p class="mini-mono">same label set = same <span class="hl">stream</span> &rarr; entries batched together</p>',
+        source: 'Source: grafana.com/docs/loki — Promtail / Alloy configuration',
+        why: 'Labels are chosen here, at collection time — and labels are the ONLY thing Loki ever indexes. The agent&rsquo;s relabel config silently decides your future query performance.'
+      },
+      {
+        short: 'PUSH', sub: '3 · HTTP Push', title: 'HTTP Push', comp: 'Agent → Loki HTTP API',
+        tip: 'POST /loki/api/v1/push — gzip JSON or snappy protobuf.',
+        bullets: [
+          '<code>POST /loki/api/v1/push</code> — Loki&rsquo;s single ingestion endpoint.',
+          'Body: a <code>streams</code> array — each item is a label set plus <code>[timestamp, line]</code> pairs.',
+          'Encodings: JSON (optionally <strong>gzip</strong>-compressed) or protobuf (<strong>snappy</strong>-compressed).'
+        ],
+        visual:
+          '<pre class="mini-mono" style="margin:0"><span class="hl">POST /loki/api/v1/push</span>\n' +
+          'Content-Type: application/json\nContent-Encoding: gzip\n\n' +
+          '{ "streams": [ {\n' +
+          '    "stream": { "app": "checkout", "env": "prod", "pod": "checkout-7d9f" },\n' +
+          '    "values": [ ["1718200000000000000",\n' +
+          '                 "level=error msg=inventory_failed sku=A-1290"] ]\n' +
+          '} ] }</pre>' +
+          '<p class="mini-mono">wire size: <span class="hl">14.2 KB raw &rarr; ~1.3 KB gzipped</span> (typical ~10:1)</p>',
+        source: 'Source: grafana.com/docs/loki — HTTP API reference, push endpoint',
+        why: 'Why compress? Log lines are highly repetitive (same service names, same error messages) — text compression ratios of 10:1 are common, so compression cuts ingest bandwidth by an order of magnitude.'
+      },
+      {
+        short: 'DISTRIB', sub: '4 · Distributor', title: 'Distributor', comp: 'Distributor (stateless)',
+        tip: 'Validates, hashes the stream, fans out to 3 ingesters via the ring.',
+        bullets: [
+          '<strong>Validates</strong>: label name/value rules, label count (max 15 per series in Loki 3.x), line size, timestamp sanity.',
+          'Computes the stream <strong>fingerprint</strong>: sorted labels &rarr; <code>fnv32a</code> hash &rarr; ring token.',
+          'Looks the token up in the <strong>consistent hash ring</strong> to find the owning ingester.',
+          'Fans the entry out to <strong>' + REPLICATION_FACTOR + ' ingesters</strong> (default <code>replication_factor</code>) and succeeds on quorum (2 of 3).'
+        ],
+        visual:
+          '<svg viewBox="0 0 360 158" role="img" aria-label="Sorted labels are hashed with fnv32a to a ring token; the token selects three consecutive ingesters on the consistent hash ring">' +
+          '<text x="6" y="26" class="mini-mono" style="font-size:11px;fill:#8b949e" font-family="JetBrains Mono,monospace">fnv32a(sorted labels)</text>' +
+          '<text x="6" y="46" font-family="JetBrains Mono,monospace" style="font-size:11px" fill="#f97316">= token 0x7A31C04F</text>' +
+          '<line x1="148" y1="42" x2="196" y2="50" stroke="#f97316" stroke-width="1.5" marker-end="url(#jr-arr)"/>' +
+          '<defs><marker id="jr-arr" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0,0L7,3.5L0,7Z" fill="#f97316"/></marker></defs>' +
+          '<circle cx="262" cy="80" r="52" fill="none" stroke="#30363d" stroke-width="2"/>' +
+          '<circle cx="262" cy="28"  r="5" fill="#21262d" stroke="#30363d"/>' +
+          '<circle cx="307" cy="54"  r="6" fill="#f97316"/><text x="320" y="50" font-family="JetBrains Mono,monospace" style="font-size:9px" fill="#8b949e">ing-1</text>' +
+          '<circle cx="307" cy="106" r="6" fill="#f97316"/><text x="320" y="116" font-family="JetBrains Mono,monospace" style="font-size:9px" fill="#8b949e">ing-2</text>' +
+          '<circle cx="262" cy="132" r="6" fill="#f97316"/><text x="248" y="150" font-family="JetBrains Mono,monospace" style="font-size:9px" fill="#8b949e">ing-3</text>' +
+          '<circle cx="217" cy="106" r="5" fill="#21262d" stroke="#30363d"/>' +
+          '<circle cx="217" cy="54"  r="5" fill="#21262d" stroke="#30363d"/>' +
+          '<text x="262" y="84" font-family="JetBrains Mono,monospace" style="font-size:9px" fill="#8b949e" text-anchor="middle">ring</text>' +
+          '<text x="6" y="100" font-family="JetBrains Mono,monospace" style="font-size:10px" fill="#8b949e">RF = 3 &rarr; copy to</text>' +
+          '<text x="6" y="116" font-family="JetBrains Mono,monospace" style="font-size:10px" fill="#8b949e">3 ingesters</text>' +
+          '</svg>',
+        source: 'Source: grafana/loki pkg/distributor/distributor.go',
+        why: 'Why a consistent ring? The same stream always hashes to the same ingesters, so its entries accumulate into ONE chunk instead of scattering across the fleet — and when ingesters join or leave, only a small token range moves.'
+      },
+      {
+        short: 'INGEST', sub: '5 · Ingester (write)', title: 'Ingester (Write)', comp: 'Ingester (stateful)',
+        tip: 'Appends to an in-memory chunk + the WAL; serves recent data to queriers.',
+        bullets: [
+          'Appends the entry to the <strong>in-memory head chunk</strong> for stream <code>0x7A31C04F</code>.',
+          'Simultaneously appends to the <strong>WAL</strong> (write-ahead log) on local disk — a crash replays the WAL and loses nothing.',
+          'The chunk keeps accumulating until a <strong>flush condition</strong> is met (next station).',
+          'Meanwhile, queriers can read this recent data straight from ingester memory.'
+        ],
+        visual:
+          '<p class="mini-mono" style="margin:0 0 .2rem">in-memory chunk — stream <span class="hl">0x7A31C04F</span></p>' +
+          '<div class="chunkbar"><div class="chunkfill" data-w="62"></div></div>' +
+          '<p class="mini-mono">0.93 MB / 1.5 MB target &middot; will be cut at 2h of age even if not full</p>' +
+          '<p class="mini-mono">WAL <span class="hl-green">&#10003;</span> append(0x7A31C04F, ts, line) &rarr; fsync</p>',
+        source: 'Source: grafana/loki pkg/ingester; grafana.com/docs/loki — operations/storage/wal',
+        why: 'Why memory + WAL? Memory makes appends nearly free and lets Loki compress large batches at once; the WAL provides crash-safety without paying object-storage latency on every single log line.'
+      },
+      {
+        short: 'FLUSH', sub: '6 · Chunk Flush', title: 'Chunk Flush', comp: 'Ingester flush loop',
+        tip: 'Full or old chunks are compressed and uploaded as single objects.',
+        bullets: [
+          'Flush triggers: <code>max_chunk_age</code> (default <strong>2h</strong> = ' + (MAX_CHUNK_AGE_MS / 3600000) + 'h), <code>chunk_target_size</code> (default <strong>' + CHUNK_TARGET_SIZE + '</strong> bytes &asymp; 1.5 MB), or ingester shutdown.',
+          'Chunk data is <strong>compressed</strong> (<code>chunk_encoding</code> — gzip by default; snappy is a popular choice for faster query-time decompression).',
+          'Uploaded as one immutable object to S3 / GCS / Azure / filesystem.',
+          'A matching <strong>index entry</strong> is created: <code>{labels, time range} &rarr; chunk reference</code>.'
+        ],
+        visual:
+          '<div style="margin-bottom:.5rem">' +
+          '<span class="chip orange">max_chunk_age = 2h</span>' +
+          '<span class="chip orange">chunk_target_size = 1572864 B</span>' +
+          '<span class="chip orange">shutdown / manual flush</span></div>' +
+          '<p class="mini-mono" style="margin:0">[ chunk 1.5 MB ] &rarr; compress &rarr; [ ~0.2&ndash;0.5 MB ] &rarr; upload &rarr; <span class="hl">s3://loki/chunks/&hellip;</span><br>' +
+          '+ index entry: {app="checkout",env="prod"} &times; [t&#8320; &rarr; t&#8321;] &rarr; chunk ref</p>',
+        source: 'Source: grafana.com/docs/loki — configure (ingester block)',
+        why: 'Why wait to flush? Object stores bill per request and favor large objects. Shipping big compressed chunks instead of millions of tiny writes is what makes Loki&rsquo;s &ldquo;object storage only&rdquo; economics work.'
+      },
+      {
+        short: 'INDEX', sub: '7 · Index Write', title: 'Index Write', comp: 'BoltDB Shipper (2.x) / TSDB (3.x)',
+        tip: '2.x: BoltDB files shipped to storage. 3.x: TSDB head → blocks.',
+        bullets: [
+          '<span class="era-2x"><strong>Loki 2.x</strong></span>: index entries land in a local <strong>BoltDB</strong> file; the BoltDB Shipper uploads it to object storage roughly every <strong>1 minute</strong> (index period must be 24h).',
+          '<span class="era-3x"><strong>Loki 3.x</strong></span>: entries go to an in-memory <strong>TSDB head</strong>, then get compacted into TSDB index blocks — about <strong>75% smaller</strong> than the BoltDB equivalent.',
+          'Either way, the index stores only <em>pointers</em>: labels + time range &rarr; chunk refs.'
+        ],
+        visual:
+          '<div class="era-cols">' +
+          '<div class="era-col p2"><span class="label">Loki 2.x — BoltDB era</span>' +
+          '<p class="mini-mono" style="margin:.2rem 0">entry &rarr; local <span class="hl-purple">boltdb file</span><br>&rarr; shipper uploads ~every 1 min<br>&rarr; object storage <code>index/</code></p></div>' +
+          '<div class="era-col p3"><span class="label">Loki 3.x — TSDB era</span>' +
+          '<p class="mini-mono" style="margin:.2rem 0">entry &rarr; <span class="hl-green">TSDB head</span> (memory)<br>&rarr; compacted into TSDB blocks<br>&rarr; ~75% smaller index</p></div></div>',
+        source: 'Source: grafana.com/docs/loki — operations/storage/boltdb-shipper &amp; tsdb; grafana.com/blog — Loki 2.7 release (Dec 2022)',
+        why: 'Why a separate index at all? Because it holds only labels&rarr;chunk pointers it stays thousands of times smaller than the data — small enough to cache and ship around. Keeping it tiny is THE core Loki bet, and exactly the part the TSDB era improved.'
+      },
+      {
+        short: 'STORE', sub: '8 · Object Storage', title: 'Object Storage', comp: 'S3 / GCS / Azure Blob / filesystem',
+        tip: 'Chunks + index files; the only durable dependency Loki needs.',
+        bullets: [
+          'Chunks rest as immutable binary objects under <code>chunks/&lt;tenant&gt;/&hellip;</code>.',
+          'Index files live alongside under <code>index/&hellip;</code>.',
+          'The <strong>Compactor</strong> deduplicates index files and applies <strong>retention</strong> (deletes expired chunks).',
+          'This is the <em>only</em> durable store Loki requires — no Cassandra, no Elasticsearch cluster.'
+        ],
+        visual:
+          '<pre class="mini-mono" style="margin:0">s3://loki-bucket/\n' +
+          '&#9500;&#9472; chunks/&lt;tenant&gt;/&lt;fingerprint&gt;/&lt;from&gt;-&lt;to&gt;-&lt;checksum&gt;   <span class="hl">&larr; our chunk</span>\n' +
+          '&#9500;&#9472; index/index_19958/&hellip;\n' +
+          '&#9492;&#9472; (Compactor: dedupe index + enforce retention)</pre>',
+        source: 'Source: grafana.com/docs/loki — storage overview',
+        why: 'Why object storage? It is the cheapest durable storage on every cloud, with eleven-nines durability built in. Designing the entire system around it — rather than replicated SSD databases — is Loki&rsquo;s foundational cost decision.'
+      },
+      {
+        short: 'QUERY', sub: '9 · Query', title: 'Query Arrives', comp: 'Query Frontend + Querier', read: true,
+        tip: 'Query Frontend splits the query; queriers fetch index, then chunks.',
+        bullets: [
+          'A LogQL query arrives: <code>{app="checkout"} |= "error"</code> over the last 24h.',
+          'The <strong>Query Frontend</strong> splits it by time (<code>split_queries_by_interval</code>, default 30m), checks its results cache, and queues sub-queries.',
+          '<strong>Queriers</strong> pull sub-queries, look up the <strong>index</strong> &rarr; matching chunk references.',
+          'Queriers fetch those chunks from object storage — and ask ingesters for recent, un-flushed data.'
+        ],
+        visual:
+          '<p class="mini-mono" style="margin:0"><span class="hl-blue">{app="checkout"} |= "error"</span>&nbsp;&nbsp;(last 24h)</p>' +
+          '<div class="split-blocks" aria-hidden="true">' + new Array(49).join('<span></span>') + '</div>' +
+          '<p class="mini-mono" style="margin:0">24h &rarr; 48 &times; 30m sub-queries, run in parallel<br>' +
+          'index lookup: labels &rarr; [chunk refs] &rarr; fetch chunks from object storage + ingesters</p>',
+        source: 'Source: grafana.com/docs/loki — query frontend &amp; querier',
+        why: 'Why split queries? Parallelism: one 24h query becomes ~48 concurrent 30-minute sub-queries spread across queriers — and time-aligned slices make the results cache dramatically more effective.'
+      },
+      {
+        short: 'RESULT', sub: '10 · Result', title: 'Result', comp: 'Querier &rarr; Grafana / logcli', read: true,
+        tip: 'Chunks decompressed, lines filtered, merged in time order.',
+        bullets: [
+          'Fetched chunks are <strong>decompressed</strong> in the querier.',
+          'Every line in the candidate streams is tested against the filter (<code>|= "error"</code>).',
+          'Matches are <strong>merged in timestamp order</strong> and deduplicated across the ' + REPLICATION_FACTOR + ' replicas.',
+          'The result (capped by query limit) renders in Grafana or your terminal — journey complete.'
+        ],
+        visual:
+          '<div class="result-line dim">level=info  msg=checkout_started user=4521&nbsp;&nbsp;&mdash; filtered out</div>' +
+          '<div class="result-line dim">level=info  msg=payment_ok amount=49.99&nbsp;&nbsp;&mdash; filtered out</div>' +
+          '<div class="result-line match">level=error msg=inventory_failed sku=A-1290&nbsp;&nbsp;&#10003; matches |= "error"</div>' +
+          '<p class="mini-mono" style="margin:.4rem 0 0">returned in time order &rarr; rendered in Grafana Explore</p>',
+        source: 'Source: grafana.com/docs/loki — LogQL log queries',
+        why: 'Why filter at query time? Loki bets that storage is cheap and compute is elastic: instead of indexing every word at write time (Elasticsearch&rsquo;s cost), it greps in parallel at read time — paying only when you actually ask.'
+      }
+    ];
+
+    // ----- geometry -----
+    var X0 = 90, STEP_X = 150, HEX_R = 34, TRACK_Y = 82;
+    var N = STATIONS.length;
+    var W = X0 * 2 + (N - 1) * STEP_X;   // 1440 + margins
+    var H = 152;
+    function sx(i) { return X0 + i * STEP_X; } // station center x (0-based)
+
+    // ----- build SVG -----
+    var svg = d3.select('#journey-map').append('svg')
+      .attr('width', W).attr('height', H)
+      .attr('role', 'img')
+      .attr('aria-label', 'Journey map of a log line through 10 stations: app, agent, HTTP push, distributor, ingester, chunk flush, index write, object storage, query, result. A glowing dot travels along the track as you step through stations.');
+
+    svg.append('line').attr('class', 'journey-track')
+      .attr('x1', sx(0)).attr('y1', TRACK_Y).attr('x2', sx(N - 1)).attr('y2', TRACK_Y);
+    var progressLine = svg.append('line').attr('class', 'journey-progress')
+      .attr('x1', sx(0)).attr('y1', TRACK_Y).attr('x2', sx(0)).attr('y2', TRACK_Y);
+
+    var stationG = svg.selectAll('g.jhex').data(STATIONS).enter().append('g')
+      .attr('class', 'jhex')
+      .attr('tabindex', 0)
+      .attr('role', 'button')
+      .attr('aria-label', function (d, i) { return 'Station ' + (i + 1) + ': ' + d.title; })
+      .attr('data-tippy-content', function (d, i) { return '<strong>' + (i + 1) + '. ' + d.title + '</strong><br>' + d.tip; });
+
+    stationG.append('path')
+      .attr('class', function (d) { return 'hex-tile' + (d.read ? ' hex-read' : ''); })
+      .attr('d', function (d, i) { return S.hexPath(sx(i), TRACK_Y, HEX_R); });
+    stationG.append('text').attr('class', 'jnum')
+      .attr('x', function (d, i) { return sx(i); }).attr('y', TRACK_Y - 6)
+      .text(function (d, i) { return i + 1; });
+    stationG.append('text').attr('class', 'hex-label-svg')
+      .attr('x', function (d, i) { return sx(i); }).attr('y', TRACK_Y + 12)
+      .text(function (d) { return d.short; });
+    stationG.append('text').attr('class', 'hex-sublabel-svg')
+      .attr('x', function (d, i) { return sx(i); }).attr('y', TRACK_Y + HEX_R + 18)
+      .text(function (d) { return d.sub; });
+
+    // station 7 era markers (purple = 2.x, green = 3.x) — color + the panel text label
+    var i7 = sx(6);
+    svg.append('circle').attr('cx', i7 - 7).attr('cy', TRACK_Y - HEX_R - 8).attr('r', 4).attr('fill', S.COLORS.purple);
+    svg.append('circle').attr('cx', i7 + 7).attr('cy', TRACK_Y - HEX_R - 8).attr('r', 4).attr('fill', S.COLORS.green);
+
+    // comet trail + dot (appended last = on top)
+    var trailG = svg.append('g').attr('aria-hidden', 'true');
+    var trailCircles = [];
+    for (var t = 0; t < TRAIL_LEN; t++) {
+      trailCircles.push(trailG.append('circle').attr('class', 'comet-dot').attr('opacity', 0).node());
+    }
+    var dot = svg.append('circle').attr('class', 'flow-dot').attr('r', 7)
+      .attr('cx', sx(0)).attr('cy', TRACK_Y).attr('aria-hidden', 'true');
+
+    // ----- DOM refs -----
+    var panel = document.getElementById('journey-panel');
+    var ticker = document.getElementById('journey-ticker');
+    var scroller = document.getElementById('journey-scroll');
+    var btnPrev = document.getElementById('j-prev');
+    var btnNext = document.getElementById('j-next');
+    var btnReset = document.getElementById('j-reset');
+    var btnJourney = document.getElementById('j-journey');
+
+    // ----- state -----
+    var cur = 1;          // current station, 1-based
+    var maxReached = 1;   // furthest station visited (drives visited styling + journey unlock)
+    var mode = 'idle';    // 'idle' | 'hop' | 'journey'
+    var inView = false;
+    var hop = null;       // {fromX, toX, t}
+    var journeyT = 0;
+    var trailPts = [];
+    var scrollerW = 0;
+
+    function easeInOut(t) { return t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2; }
+
+    function setDot(x) {
+      dot.attr('cx', x);
+      trailPts.unshift(x);
+      if (trailPts.length > TRAIL_LEN) trailPts.length = TRAIL_LEN;
+      for (var i = 0; i < TRAIL_LEN; i++) {
+        var c = trailCircles[i];
+        if (i < trailPts.length) {
+          var f = 1 - i / TRAIL_LEN;
+          c.setAttribute('cx', trailPts[i]);
+          c.setAttribute('cy', TRACK_Y);
+          c.setAttribute('r', (6 * f).toFixed(2));
+          c.setAttribute('opacity', (0.45 * f).toFixed(2));
+        } else {
+          c.setAttribute('opacity', 0);
+        }
+      }
+    }
+    function clearTrail() {
+      trailPts = [];
+      for (var i = 0; i < TRAIL_LEN; i++) trailCircles[i].setAttribute('opacity', 0);
+    }
+
+    function refreshStations(activeIdx) {
+      stationG
+        .classed('station-active', function (d, i) { return i === activeIdx; })
+        .select('path')
+        .attr('class', function (d, i) {
+          var cls = 'hex-tile' + (d.read ? ' hex-read' : '');
+          if (i === activeIdx) cls += ' hex-active';
+          else if (i < maxReached) cls += ' hex-visited';
+          return cls;
+        });
+    }
+
+    function renderPanel(n) {
+      var s = STATIONS[n - 1];
+      panel.innerHTML =
+        '<div class="panel-head">' +
+        '  <span class="chip orange">Station ' + n + ' / ' + N + '</span>' +
+        '  <span class="chip' + (s.read ? ' blue' : '') + '">' + s.comp + '</span>' +
+        '  <h3>' + s.title + '</h3>' +
+        '</div>' +
+        '<ul>' + s.bullets.map(function (b) { return '<li>' + b + '</li>'; }).join('') + '</ul>' +
+        '<div class="station-visual">' + s.visual + '</div>' +
+        '<span class="badge-source">' + s.source + '</span>' +
+        '<div class="callout insight"><div class="callout-title">Why does it work this way?</div>' + s.why + '</div>';
+
+      // kick off any fill-bar transitions after layout (skipped visually under reduced motion via CSS)
+      var fills = panel.querySelectorAll('.chunkfill');
+      if (fills.length) {
+        requestAnimationFrame(function () {
+          requestAnimationFrame(function () {
+            for (var i = 0; i < fills.length; i++) fills[i].style.width = fills[i].getAttribute('data-w') + '%';
+          });
+        });
+      }
+    }
+
+    function autoScroll(n, smooth) {
+      var target = sx(n - 1) - scroller.clientWidth / 2;
+      try {
+        scroller.scrollTo({ left: Math.max(0, target), behavior: (smooth && !S.reducedMotion()) ? 'smooth' : 'auto' });
+      } catch (e) { scroller.scrollLeft = Math.max(0, target); }
+    }
+
+    function syncButtons() {
+      btnPrev.disabled = (cur <= 1) || mode === 'journey';
+      btnNext.disabled = (cur >= N) || mode === 'journey';
+      if (maxReached >= N) btnJourney.classList.remove('hidden');
+    }
+
+    // ----- rAF driver (one loop serves hops and the complete journey) -----
+    var loop = S.rafLoop(function (dt) {
+      if (mode === 'hop' && hop) {
+        hop.t = Math.min(1, hop.t + dt / HOP_MS);
+        setDot(hop.fromX + (hop.toX - hop.fromX) * easeInOut(hop.t));
+        progressLine.attr('x2', dot.attr('cx'));
+        if (hop.t >= 1) { hop = null; mode = 'idle'; loop.stop(); }
+      } else if (mode === 'journey') {
+        journeyT = Math.min(1, journeyT + dt / JOURNEY_MS);
+        var x = sx(0) + (sx(N - 1) - sx(0)) * journeyT;
+        setDot(x);
+        progressLine.attr('x2', x);
+        var passed = Math.floor((x - sx(0)) / STEP_X + 0.0001);
+        var activeIdx = Math.min(N - 1, passed);
+        refreshStations(activeIdx);
+        ticker.textContent = '▶ ' + (activeIdx + 1) + '/' + N + ' — ' + STATIONS[activeIdx].title;
+        if (scrollerW < W) scroller.scrollLeft = Math.max(0, x - scrollerW / 2);
+        if (journeyT >= 1) finishJourney();
+      } else {
+        loop.stop();
+      }
+    });
+
+    function goTo(n, animate) {
+      if (mode === 'journey') return;
+      n = Math.max(1, Math.min(N, n));
+      var fromX = parseFloat(dot.attr('cx'));
+      var toX = sx(n - 1);
+      cur = n;
+      if (n > maxReached) maxReached = n;
+      refreshStations(n - 1);
+      renderPanel(n);
+      syncButtons();
+      autoScroll(n, true);
+      ticker.textContent = '';
+      if (animate && inView && !S.reducedMotion() && Math.abs(toX - fromX) > 1) {
+        mode = 'hop';
+        hop = { fromX: fromX, toX: toX, t: 0 };
+        loop.start();
+      } else {
+        mode = 'idle';
+        hop = null;
+        clearTrail();
+        setDot(toX);
+        progressLine.attr('x2', toX);
+      }
+    }
+
+    function playJourney() {
+      if (mode === 'journey') return;
+      if (S.reducedMotion()) {
+        // reduced motion: jump straight to the completed state, no animation
+        maxReached = N;
+        goTo(N, false);
+        ticker.textContent = 'Journey complete — all 10 stations, from stdout to query result.';
+        return;
+      }
+      mode = 'journey';
+      journeyT = 0;
+      scrollerW = scroller.clientWidth;
+      clearTrail();
+      panel.innerHTML = '<p class="mini-mono" style="margin:0">Watch the log line ride the full pipeline: app &rarr; agent &rarr; push &rarr; distributor &rarr; ingester &rarr; flush &rarr; index &rarr; storage &rarr; query &rarr; result.</p>';
+      syncButtons();
+      autoScroll(1, false);
+      loop.start();
+    }
+
+    function finishJourney() {
+      mode = 'idle';
+      loop.stop();
+      maxReached = N;
+      goTo(N, false);
+      ticker.textContent = 'Journey complete — ~5 seconds, 10 stations, one log line. Replay any time.';
+      btnJourney.textContent = '▶ Replay Journey';
+    }
+
+    // ----- events -----
+    btnNext.addEventListener('click', function () { goTo(cur + 1, true); });
+    btnPrev.addEventListener('click', function () { goTo(cur - 1, true); });
+    btnReset.addEventListener('click', function () {
+      if (mode === 'journey') return;
+      goTo(1, false);
+    });
+    btnJourney.addEventListener('click', playJourney);
+
+    stationG.on('click', function (event, d) {
+      goTo(STATIONS.indexOf(d) + 1, true);
+    }).on('keydown', function (event, d) {
+      if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault();
+        goTo(STATIONS.indexOf(d) + 1, true);
+      }
+    });
+
+    // ----- viewport gating: animations only run while the viz is on screen -----
+    S.onVisible('#journey-viz', {
+      enter: function () {
+        inView = true;
+        if (mode !== 'idle') loop.start(); // resume a paused hop / journey
+      },
+      exit: function () {
+        inView = false;
+        loop.stop(); // pause mid-animation; resumes on re-entry
+      }
+    });
+
+    // initial state
+    goTo(1, false);
+    return { goTo: goTo };
+  })();
+
+  // --- Section B: Big-picture write/read path loop diagram ---
+  // Source: https://grafana.com/docs/loki/latest/get-started/architecture/
+  // Write path: agent -> distributor -> ingester -> object storage.
+  // Read path: Grafana -> query frontend -> querier -> object storage (+ ingesters for recent data).
+  var BIGPICTURE = (function () {
+    'use strict';
+    var S = window.LokiShared, C = S.COLORS;
+    var VW = 920, VH = 430;
+    var DOT_LOOP_MS = 7000;   // time for one dot to traverse its full path
+    var TRAIL = 5;            // comet ghosts per dot (well under mobile particle cap)
+
+    var svg = d3.select('#bigpicture-map').append('svg')
+      .attr('viewBox', '0 0 ' + VW + ' ' + VH)
+      .attr('role', 'img')
+      .attr('aria-label', 'Architecture overview: the write path flows from app to agent to distributor to ingester to object storage; the read path flows from Grafana to query frontend to querier to object storage. Queriers also reach ingesters for recent data.');
+
+    var defs = svg.append('defs');
+    defs.append('marker').attr('id', 'bp-arr-g').attr('markerWidth', 8).attr('markerHeight', 8)
+      .attr('refX', 7).attr('refY', 4).attr('orient', 'auto')
+      .append('path').attr('d', 'M0,0L8,4L0,8Z').attr('fill', C.border);
+    defs.append('marker').attr('id', 'bp-arr-b').attr('markerWidth', 8).attr('markerHeight', 8)
+      .attr('refX', 7).attr('refY', 4).attr('orient', 'auto')
+      .append('path').attr('d', 'M0,0L8,4L0,8Z').attr('fill', 'rgba(56,189,248,0.7)');
+
+    // node layout
+    var NODES = [
+      { id: 'app',   x: 90,  y: 100, r: 42, lines: ['APP'],               sub: 'writes stdout',        tip: '<strong>Your app</strong><br>Emits log lines; knows nothing about Loki.<br><em>Source: 12factor.net/logs</em>' },
+      { id: 'agent', x: 270, y: 100, r: 42, lines: ['AGENT'],             sub: 'Promtail / Alloy',     tip: '<strong>Agent</strong><br>Tails logs, attaches labels, pushes batches.<br><em>Source: grafana.com/docs/loki — send data</em>' },
+      { id: 'dist',  x: 450, y: 100, r: 42, lines: ['DISTRIB-', 'UTOR'],  sub: 'validate + hash ring', tip: '<strong>Distributor</strong><br>Validates, hashes streams (fnv32a), replicates to 3 ingesters.<br><em>Source: grafana/loki pkg/distributor</em>' },
+      { id: 'ing',   x: 630, y: 100, r: 42, lines: ['INGESTER'],          sub: 'chunks + WAL',         tip: '<strong>Ingester</strong><br>Builds chunks in memory, WAL for crash safety, flushes to storage.<br><em>Source: grafana/loki pkg/ingester</em>' },
+      { id: 'store', x: 810, y: 205, r: 50, lines: ['OBJECT', 'STORAGE'], sub: 'chunks + index',       tip: '<strong>Object storage</strong><br>S3/GCS/Azure/filesystem — the only durable dependency.<br><em>Source: grafana.com/docs/loki — storage</em>' },
+      { id: 'graf',  x: 110, y: 320, r: 42, lines: ['GRAFANA'],           sub: 'LogQL queries',        tip: '<strong>Grafana / logcli</strong><br>Where LogQL queries originate and results render.', read: true },
+      { id: 'qf',    x: 300, y: 320, r: 42, lines: ['QUERY', 'FRONTEND'], sub: 'split + cache + queue', tip: '<strong>Query Frontend</strong><br>Splits queries by time (default 30m), caches results, queues work.<br><em>Source: grafana.com/docs/loki — query frontend</em>', read: true },
+      { id: 'qr',    x: 490, y: 320, r: 42, lines: ['QUERIER'],           sub: 'index → chunks → filter', tip: '<strong>Querier</strong><br>Looks up the index, fetches chunks, runs LogQL filters.<br><em>Source: grafana.com/docs/loki — querier</em>', read: true }
+    ];
+
+    // edges (paths the dots ride). Write path is one continuous polyline; same for read.
+    var writePathD = 'M90,100 L270,100 L450,100 L630,100 Q745,100 793,158';
+    var readPathD  = 'M110,320 L300,320 L490,320 Q700,320 779,250';
+
+    svg.append('path').attr('class', 'bp-edge').attr('d', writePathD).attr('marker-end', 'url(#bp-arr-g)');
+    svg.append('path').attr('class', 'bp-edge read').attr('d', readPathD).attr('marker-end', 'url(#bp-arr-b)');
+    // querier -> ingester (recent data) dashed
+    svg.append('path').attr('class', 'bp-edge read dashed')
+      .attr('d', 'M510,283 L612,140').attr('marker-end', 'url(#bp-arr-b)');
+    svg.append('text').attr('class', 'bp-sub').attr('x', 596).attr('y', 218).text('recent data');
+
+    // path labels
+    svg.append('text').attr('class', 'bp-sub').attr('x', 360).attr('y', 38)
+      .attr('style', 'font-size:11px;fill:' + C.orange).text('WRITE PATH →');
+    svg.append('text').attr('class', 'bp-sub').attr('x', 300).attr('y', 398)
+      .attr('style', 'font-size:11px;fill:' + C.blue).text('READ PATH →');
+
+    // hexagon nodes
+    var nodeG = svg.selectAll('g.bp-node').data(NODES).enter().append('g')
+      .attr('class', 'bp-node')
+      .attr('tabindex', 0)
+      .attr('aria-label', function (d) { return d.lines.join(' ').replace('-', '') + ' — ' + d.sub.replace(/→/g, 'to'); })
+      .attr('data-tippy-content', function (d) { return d.tip; });
+    nodeG.append('path')
+      .attr('class', function (d) { return 'hex-tile' + (d.read ? ' hex-read' : ''); })
+      .attr('d', function (d) { return S.hexPath(d.x, d.y, d.r); });
+    nodeG.each(function (d) {
+      var g = d3.select(this);
+      d.lines.forEach(function (line, i) {
+        g.append('text').attr('class', 'hex-label-svg')
+          .attr('x', d.x)
+          .attr('y', d.y + (i - (d.lines.length - 1) / 2) * 13 + 4)
+          .attr('style', d.lines.length > 1 || line.length > 8 ? 'font-size:10px' : null)
+          .text(line);
+      });
+      g.append('text').attr('class', 'hex-sublabel-svg')
+        .attr('x', d.x).attr('y', d.y + d.r + 16).text(d.sub);
+    });
+
+    // ----- traveling dots with comet trails -----
+    var writeEl = svg.select('path.bp-edge:not(.read)').node();
+    var readEl = svg.select('path.bp-edge.read:not(.dashed)').node();
+    var writeLen = writeEl.getTotalLength();
+    var readLen = readEl.getTotalLength();
+
+    var dotsG = svg.append('g').attr('aria-hidden', 'true');
+    function makeDots(cls, count) {
+      var arr = [];
+      for (var i = 0; i < count; i++) {
+        var ghosts = [];
+        for (var k = 0; k < TRAIL; k++) {
+          ghosts.push(dotsG.append('circle').attr('class', cls).attr('r', 0).attr('opacity', 0).node());
+        }
+        arr.push({ t: i / count, head: dotsG.append('circle').attr('class', cls).attr('r', 6).attr('opacity', 0).node(), ghosts: ghosts });
+      }
+      return arr;
+    }
+    var writeDots = makeDots('bp-dot-w', 2);
+    var readDots = makeDots('bp-dot-r', 2);
+
+    function placeDot(dotObj, pathEl, len) {
+      var p = pathEl.getPointAtLength(dotObj.t * len);
+      dotObj.head.setAttribute('cx', p.x);
+      dotObj.head.setAttribute('cy', p.y);
+      dotObj.head.setAttribute('opacity', 1);
+      for (var k = 0; k < TRAIL; k++) {
+        var gt = dotObj.t - (k + 1) * 0.012;
+        var gEl = dotObj.ghosts[k];
+        if (gt < 0) { gEl.setAttribute('opacity', 0); continue; }
+        var gp = pathEl.getPointAtLength(gt * len);
+        var f = 1 - (k + 1) / (TRAIL + 1);
+        gEl.setAttribute('cx', gp.x);
+        gEl.setAttribute('cy', gp.y);
+        gEl.setAttribute('r', (5 * f).toFixed(2));
+        gEl.setAttribute('opacity', (0.4 * f).toFixed(2));
+      }
+    }
+
+    var loop = S.rafLoop(function (dt) {
+      var adv = dt / DOT_LOOP_MS;
+      writeDots.forEach(function (d) { d.t = (d.t + adv) % 1; placeDot(d, writeEl, writeLen); });
+      readDots.forEach(function (d) { d.t = (d.t + adv) % 1; placeDot(d, readEl, readLen); });
+    });
+
+    // gate: run only while visible; never start under reduced motion (static arrows remain)
+    S.onVisible('#bigpicture-viz', {
+      enter: function () { if (!S.reducedMotion()) loop.start(); },
+      exit: function () { loop.stop(); }
+    });
+
+    return {};
+  })();
+
+  // --- Section C: Flip cards + tooltip initialization ---
+  // Flip on click/tap + keyboard (Enter/Space) — never hover (mobile rule).
+  var INTERACTIONS = (function () {
+    'use strict';
+    var cards = document.querySelectorAll('.flip-card');
+    Array.prototype.forEach.call(cards, function (card) {
+      function toggle() {
+        card.classList.toggle('flipped');
+        card.setAttribute('aria-pressed', String(card.classList.contains('flipped')));
+      }
+      card.addEventListener('click', toggle);
+      card.addEventListener('keydown', function (e) {
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); }
+      });
+    });
+
+    // Tippy tooltips (source references on diagram elements)
+    if (window.tippy) {
+      window.tippy('[data-tippy-content]', {
+        theme: 'loki',
+        allowHTML: true,
+        maxWidth: 320,
+        delay: [80, 0]
+      });
+    }
+    return {};
+  })();
+  </script>
+</body>
+</html>

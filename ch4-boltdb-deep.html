@@ -1,0 +1,1198 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Ch 4: BoltDB Shipper &amp; Chunk Format — Loki, Inside Out</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="./styles.css">
+  <!-- CDN libs used by THIS chapter only: D3 (diagrams), Popper+Tippy (tooltips) -->
+  <script src="https://cdn.jsdelivr.net/npm/d3@7/dist/d3.min.js"></script>
+  <script src="https://unpkg.com/@popperjs/core@2/dist/umd/popper.min.js"></script>
+  <script src="https://unpkg.com/tippy.js@6/dist/tippy-bundle.umd.min.js"></script>
+  <style>
+    /* ---------- chapter-specific styles ---------- */
+
+    /* 6-step walkthrough */
+    #wt-stage { min-height: 300px; }
+    .wt-steps { display: flex; gap: 0.35rem; flex-wrap: wrap; }
+    .wt-step-btn {
+      min-width: 44px; min-height: 44px;
+      border-radius: var(--radius-sm); border: 1px solid var(--border);
+      background: var(--surface-raised); color: var(--text-secondary);
+      font-family: var(--font-display); font-weight: 600; font-size: 0.9rem;
+      cursor: pointer;
+    }
+    .wt-step-btn[aria-current="true"] {
+      color: var(--accent-purple); border-color: var(--accent-purple);
+      box-shadow: inset 0 -2px 0 var(--accent-purple);
+    }
+    .wt-note {
+      font-family: var(--font-mono); font-size: 0.8rem;
+      color: var(--accent-orange); min-height: 1.5em; margin-top: 0.5rem;
+    }
+    #wt-title { margin: 0.6rem 0 0.4rem; color: var(--accent-purple); }
+    #wt-body p { margin: 0.5rem 0; }
+    #wt-body code { font-size: 0.8em; }
+    .wt-log { list-style: none; padding: 0; margin: 0.6rem 0 0; font-family: var(--font-mono); font-size: 0.78rem; }
+    .wt-log li { opacity: 0; transform: translateY(6px); transition: opacity 0.3s, transform 0.3s; color: var(--text-secondary); padding: 0.1rem 0; }
+    .wt-log li.shown { opacity: 1; transform: none; }
+
+    /* chunk anatomy */
+    .anatomy-row { cursor: pointer; }
+    .anatomy-row:focus { outline: 2px solid var(--accent-orange); outline-offset: 2px; }
+    .anatomy-row .anat-rect { fill: var(--surface-raised); stroke: var(--border); stroke-width: 1.2; }
+    .anatomy-row.selected .anat-rect { stroke: var(--accent-orange); stroke-width: 2.2; }
+    .anatomy-row:hover .anat-rect { stroke: var(--text-secondary); }
+    .anatomy-row.selected:hover .anat-rect { stroke: var(--accent-orange); }
+    .anat-label { font-family: var(--font-mono); font-size: 12px; fill: var(--text-primary); pointer-events: none; }
+    .anat-side { font-family: var(--font-display); font-size: 10px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; fill: var(--text-secondary); }
+
+    /* byte-encoding example */
+    .bytes-block {
+      font-family: var(--font-mono); font-size: 0.8rem; line-height: 2;
+      background: var(--bg); border: 1px solid var(--border);
+      border-radius: var(--radius-sm); padding: 0.9rem 1rem; overflow-x: auto;
+    }
+    .bytes-row { white-space: nowrap; }
+    .bytes-label { display: inline-block; min-width: 158px; color: var(--text-secondary); }
+    .bytes-note { color: var(--text-muted); white-space: nowrap; padding-left: 158px; line-height: 1.5; font-size: 0.74rem; }
+    .bx { border-radius: 3px; }
+    .bx-magic { color: var(--accent-purple); font-weight: 500; }
+    .bx-ver   { color: var(--accent-blue); }
+    .bx-uv    { color: #c4b5fd; }
+    .bx-ts    { color: var(--accent-green); }
+    .bx-len   { color: var(--warn); }
+    .bx-line  { color: var(--text-primary); }
+    .bx-crc   { color: var(--accent-orange); }
+    .bytes-legend { display: flex; flex-wrap: wrap; gap: 0.3rem; margin: 0.7rem 0; }
+
+    /* Lab 1 */
+    .lab-grid { display: grid; grid-template-columns: 1fr 1.05fr 1.3fr; gap: 1rem; align-items: start; }
+    @media (max-width: 980px) { .lab-grid { grid-template-columns: 1fr; } }
+    .lab-panel h3 { margin-top: 0; font-size: 1.05rem; }
+    .lab-panel .panel-kicker { font-family: var(--font-mono); font-size: 0.72rem; color: var(--text-muted); margin: 0 0 0.8rem; }
+    #lab-logs { width: 100%; resize: vertical; font-size: 0.78rem; line-height: 1.5; }
+    .lab-label-add { display: flex; gap: 0.4rem; margin: 0.5rem 0 0.8rem; }
+    .lab-label-add input { flex: 1; min-width: 0; width: 30%; }
+    .lab-tabs { display: flex; gap: 0.4rem; margin-bottom: 0.7rem; flex-wrap: wrap; }
+    .lab-tab {
+      min-height: 44px; padding: 0.4rem 0.9rem;
+      border: 1px solid var(--border); background: var(--surface-raised);
+      color: var(--text-secondary); border-radius: var(--radius-sm);
+      font-family: var(--font-display); font-weight: 600; font-size: 0.85rem; cursor: pointer;
+    }
+    .lab-tab[aria-selected="true"] { color: var(--accent-orange); border-color: var(--accent-orange); }
+    .idx-scroll { max-height: 430px; overflow: auto; }
+    .idx-file-title { font-family: var(--font-mono); font-size: 0.76rem; color: var(--accent-purple); margin: 0.8rem 0 0.25rem; }
+    .idx-file-title.compacted { color: var(--accent-green); }
+    .mini-table { width: 100%; border-collapse: collapse; font-family: var(--font-mono); font-size: 0.7rem; }
+    .mini-table th { font-family: var(--font-display); font-size: 0.62rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-secondary); }
+    .mini-table td, .mini-table th { border: 1px solid var(--border); padding: 0.25rem 0.45rem; text-align: left; word-break: break-all; }
+    .exec-log { list-style: none; padding: 0; margin: 1rem 0 0; font-family: var(--font-mono); font-size: 0.82rem; }
+    .exec-log li { opacity: 0; transform: translateY(6px); transition: opacity 0.35s, transform 0.35s; padding: 0.15rem 0; color: var(--text-secondary); }
+    .exec-log li.shown { opacity: 1; transform: none; }
+    .exec-log li .ok { color: var(--accent-green); }
+    .hl-match { background: rgba(249, 115, 22, 0.22); color: var(--accent-orange); border-radius: 3px; padding: 0 0.12em; }
+    .q-stats { display: flex; flex-wrap: wrap; gap: 0.4rem; margin: 0.9rem 0 0; }
+    #lab-arch svg { width: 100%; height: auto; }
+    .stat-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0.6rem; }
+    .stat-box { background: var(--surface-raised); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 0.6rem 0.8rem; }
+    .stat-box .stat-num { font-family: var(--font-mono); font-size: 1.25rem; color: var(--accent-orange); }
+    .stat-box .stat-name { font-family: var(--font-display); font-size: 0.66rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.07em; color: var(--text-secondary); }
+  </style>
+</head>
+<body data-chapter="4">
+  <div id="site-nav"></div>
+  <main class="container">
+    <div class="page-nav" data-page-nav></div>
+
+    <header class="chapter-header">
+      <p class="chapter-kicker">Chapter 4 of 10</p>
+      <h1>BoltDB Shipper &amp; Chunk Format <span class="era-2x">Deep Dive</span></h1>
+      <p class="lead">
+        Chapter 3 showed you the components of the Loki 2.x write and read paths. Now we zoom all the
+        way in: how the <strong class="era-2x">BoltDB Shipper</strong> actually moves index files between
+        ingesters and object storage, what a Loki <strong>chunk</strong> looks like byte&nbsp;by&nbsp;byte —
+        and a hands-on lab where you run the entire write&nbsp;&amp;&nbsp;query pipeline in your browser.
+      </p>
+      <p>
+        <span class="chip purple">Loki 2.x · BoltDB era</span>
+        <span class="chip orange">2 interactive walkthroughs</span>
+        <span class="chip blue">1 full simulation lab</span>
+      </p>
+    </header>
+
+    <!-- ==================== SECTION 1: 6-STEP WALKTHROUGH ==================== -->
+    <section class="section reveal" id="walkthrough" aria-labelledby="wt-heading">
+      <h2 id="wt-heading">1 · BoltDB Shipper — the 6-step internals walkthrough</h2>
+      <p>
+        The BoltDB Shipper was the trick that freed Loki 2.x from external index databases
+        (DynamoDB, Bigtable, Cassandra): keep the index in tiny local <code>.db</code> files and
+        <em>ship</em> them to the same object storage that already holds the chunks.
+        Step through the mechanism below — every step is animated.
+      </p>
+      <div class="viz" id="wt">
+        <div class="viz-controls" role="group" aria-label="Walkthrough step navigation">
+          <button class="btn" id="wt-prev" aria-label="Previous step">&larr; Back</button>
+          <div class="wt-steps" id="wt-dots" role="group" aria-label="Jump to step"></div>
+          <button class="btn btn-primary" id="wt-next" aria-label="Next step">Next &rarr;</button>
+          <span class="chapter-progress" id="wt-step-label" aria-live="polite">Step 1 of 6</span>
+        </div>
+        <h3 id="wt-title"></h3>
+        <div id="wt-stage"></div>
+        <div class="wt-note" id="wt-note" aria-live="polite"></div>
+        <div class="viz-controls" id="wt-step-controls"></div>
+        <div class="explain-panel" id="wt-body" aria-live="polite"></div>
+      </div>
+    </section>
+
+    <!-- ==================== SECTION 2: CHUNK FORMAT ANATOMY ==================== -->
+    <section class="section reveal" id="anatomy" aria-labelledby="anat-heading">
+      <h2 id="anat-heading">2 · Chunk format anatomy — click every byte region</h2>
+      <p>
+        The index only stores <em>pointers</em>. The log data itself lives in <strong>chunk files</strong>
+        in object storage — a compact binary format designed so Loki can skip data it doesn't need
+        <em>without decompressing it</em>. Click (or Tab + Enter on) any region of the layout to see what it does.
+      </p>
+      <div class="callout era2">
+        <div class="callout-title">One chunk = one stream slice</div>
+        Every chunk belongs to exactly one stream (one unique label set) and covers a bounded time range.
+        Default flush triggers: <code>chunk_target_size: 1572864</code> (1.5&nbsp;MB) or
+        <code>max_chunk_age: 2h</code>, whichever comes first.
+        <span class="badge-source">Source: grafana.com/docs/loki/latest/configure/</span>
+      </div>
+      <div class="grid-2">
+        <div class="viz" style="margin:0;">
+          <div id="anatomy-svg"></div>
+          <p class="viz-caption">The on-disk layout of a Loki chunk. Regions drawn to teaching scale, not byte scale.</p>
+        </div>
+        <div>
+          <div class="explain-panel" id="anatomy-explain" aria-live="polite" style="position:sticky; top:80px;">
+            <div class="label">Byte region</div>
+            <p class="text-secondary" style="margin-bottom:0;">Click any region of the chunk layout to inspect it.</p>
+          </div>
+          <p class="badge-source" style="margin-top:1rem;">Source: grafana.com/docs/loki/latest/get-started/architecture/ — chunk format</p>
+        </div>
+      </div>
+
+      <h3 id="bytes-heading">A concrete example: 3 log lines, byte by byte</h3>
+      <p>
+        Theory is nice — bytes are better. Below, three short log lines from the stream
+        <code>{app="nginx", env="prod"}</code> are packed into the chunk format. Every hex byte you see is
+        <strong>computed live by this page</strong> using the real encodings (big-endian magic, Go
+        varint/uvarint, CRC32-Castagnoli).
+      </p>
+      <div class="bytes-legend" id="bytes-legend" role="list" aria-label="Byte color legend"></div>
+      <div class="bytes-block" id="bytes-out" role="img" aria-label="Hex dump of a Loki chunk encoding three log lines, with color-coded byte regions"></div>
+      <p class="viz-caption" id="bytes-caption"></p>
+    </section>
+
+    <!-- ==================== SECTION 3: LAB 1 ==================== -->
+    <section class="section reveal" id="lab1" aria-labelledby="lab-heading">
+      <h2 id="lab-heading">3 · Lab 1 — Simulate a Loki 2.x write &amp; query</h2>
+      <p>
+        Everything you just learned, running live. Type log lines, attach labels, send them through a
+        miniature Loki 2.x: watch the write path light up, inspect the fragmented per-ingester BoltDB
+        index files, compact them, then query your own data and read the execution trace.
+        <strong>All state is in-memory JavaScript — nothing leaves your browser.</strong>
+      </p>
+      <div class="callout insight">
+        <div class="callout-title">Simplified on purpose</div>
+        This lab flushes a chunk on every <em>Send</em> and ships index files in ~1 second. Real Loki
+        buffers chunks up to 1.5&nbsp;MB / 2&nbsp;h and ships BoltDB files every ~1 minute — the
+        mechanism is identical, only the clocks are sped up.
+      </div>
+
+      <div class="lab-grid">
+        <!-- Panel A -->
+        <div class="card lab-panel" id="panel-app">
+          <h3>A · Your Application</h3>
+          <p class="panel-kicker">the client side: log lines + labels</p>
+          <label class="label" for="lab-logs">Log lines (one per line)</label>
+          <textarea id="lab-logs" rows="8" aria-label="Log lines to send to Loki" spellcheck="false"></textarea>
+          <div class="label" style="margin-top:0.7rem;">Stream labels</div>
+          <div id="lab-label-chips" aria-live="polite"></div>
+          <div class="lab-label-add">
+            <input type="text" id="lab-label-k" placeholder="key" aria-label="New label key">
+            <input type="text" id="lab-label-v" placeholder="value" aria-label="New label value">
+            <button class="btn" id="lab-label-addbtn" aria-label="Add label">+&nbsp;Add</button>
+          </div>
+          <button class="btn btn-primary" id="lab-send" aria-label="Send logs to Loki" style="width:100%;">Send to Loki &#9654;</button>
+          <div class="viz-caption" id="lab-send-msg" aria-live="polite"></div>
+        </div>
+
+        <!-- Panel B -->
+        <div class="card lab-panel" id="panel-internals">
+          <h3>B · Loki Internals</h3>
+          <p class="panel-kicker">write path · replication_factor = 3</p>
+          <div id="lab-arch"></div>
+          <p class="viz-caption" id="lab-arch-msg" aria-live="polite">
+            Press <em>Send to Loki</em> and watch the log flow: Distributor &rarr; 3 Ingesters &rarr;
+            chunk flush + index ship to object storage.
+          </p>
+        </div>
+
+        <!-- Panel C -->
+        <div class="card lab-panel" id="panel-storage">
+          <h3>C · Storage Inspector</h3>
+          <p class="panel-kicker">what actually landed in object storage</p>
+          <div class="lab-tabs" role="tablist" aria-label="Storage inspector tabs">
+            <button class="lab-tab" id="tab-btn-index" role="tab" aria-selected="true" aria-controls="lab-tab-index">Index</button>
+            <button class="lab-tab" id="tab-btn-chunks" role="tab" aria-selected="false" aria-controls="lab-tab-chunks">Chunks</button>
+            <button class="lab-tab" id="tab-btn-stats" role="tab" aria-selected="false" aria-controls="lab-tab-stats">Stats</button>
+          </div>
+          <div id="lab-tab-index" role="tabpanel" aria-label="BoltDB index files">
+            <div class="viz-controls" style="margin:0 0 0.4rem;">
+              <button class="btn hidden" id="lab-compact" aria-label="Run compactor to merge index files">&#10227; Compact index files</button>
+            </div>
+            <div class="idx-scroll" id="lab-index-view"></div>
+          </div>
+          <div id="lab-tab-chunks" role="tabpanel" class="hidden" aria-label="Chunk files">
+            <div class="idx-scroll" id="lab-chunks-view"></div>
+          </div>
+          <div id="lab-tab-stats" role="tabpanel" class="hidden" aria-label="Storage statistics">
+            <div class="stat-grid" id="lab-stats-view"></div>
+            <p class="viz-caption">Compressed sizes are approximated with a snappy-like ratio. Identical replica chunks are deduplicated by content checksum — exactly what real object storage sees.</p>
+          </div>
+        </div>
+      </div>
+
+      <!-- Query section -->
+      <div class="card" id="lab-query" style="margin-top:1rem;">
+        <h3 style="margin-top:0;">Query your data <span class="chip blue" style="vertical-align:middle;">read path</span></h3>
+        <div class="label">1 · Pick label matchers (click to toggle)</div>
+        <div id="q-chips" aria-live="polite"><span class="text-muted" style="font-size:0.85rem;">Send some logs first — matchers appear here.</span></div>
+        <div class="label" style="margin-top:0.8rem;"><label for="q-filter">2 · Line filter — <code>|= "…"</code> (contains, optional)</label></div>
+        <input type="text" id="q-filter" value="error" aria-label="Line filter text" style="max-width:280px;">
+        <p style="margin:0.7rem 0 0.4rem;">LogQL: <code id="q-string">{}</code></p>
+        <div class="viz-controls">
+          <button class="btn btn-primary" id="q-exec" aria-label="Execute the query">Execute Query &#9656;</button>
+          <button class="btn btn-ghost" id="lab-reset" aria-label="Reset the entire lab">Reset lab</button>
+        </div>
+        <ol class="exec-log" id="q-log" aria-label="Query execution log" aria-live="polite"></ol>
+        <div class="q-stats hidden" id="q-stats" aria-live="polite"></div>
+        <div class="table-wrap">
+          <table class="data-table hidden" id="q-results">
+            <thead><tr><th>#</th><th>Timestamp</th><th>Log line</th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== WRAP-UP ==================== -->
+    <section class="section reveal" aria-label="Chapter wrap-up">
+      <h2>What you now know</h2>
+      <div class="grid-3">
+        <div class="card">
+          <div class="label era-2x">The mechanism</div>
+          <p>BoltDB Shipper = local B-tree files + a ~1-minute upload loop + a compactor that merges the
+          per-ingester fragments. No external database — object storage holds <em>everything</em>.</p>
+        </div>
+        <div class="card">
+          <div class="label data-active">The format</div>
+          <p>A chunk is blocks of compressed log lines plus a block index (mint/maxt/offset) so queries can
+          seek and skip without decompressing — random access inside one file.</p>
+        </div>
+        <div class="card">
+          <div class="label path-read">The cost</div>
+          <p>Every label filter is a full B-tree scan; queriers must download whole index files to answer
+          anything. Keep that pain in mind — it is exactly what Chapter 5 is about.</p>
+        </div>
+      </div>
+    </section>
+
+    <div class="page-nav" data-page-nav></div>
+  </main>
+  <div id="site-footer"></div>
+  <script src="./nav.js"></script>
+  <script>
+  // ============================================================
+  // CHAPTER 4 — BoltDB Shipper & Chunk Format Deep Dive
+  // ============================================================
+  // Source: https://grafana.com/docs/loki/latest/operations/storage/boltdb-shipper/
+  // Source: https://grafana.com/docs/loki/latest/get-started/architecture/ (chunk format)
+  'use strict';
+  var S = window.LokiShared, C = S.COLORS, RM = S.reducedMotion();
+  function dur(ms) { return RM ? 0 : ms; }
+  function el(id) { return document.getElementById(id); }
+  function esc(s) {
+    return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }
+  // FNV-1a 32-bit — same family Loki uses for stream fingerprints
+  // Source: grafana/loki/pkg/logql/syntax (labels hashing)
+  function fnv32(str) {
+    var h = 0x811c9dc5;
+    for (var i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619) >>> 0; }
+    return h >>> 0;
+  }
+
+  // ============================================================
+  // --- Section A: 6-step BoltDB Shipper walkthrough ---
+  // ============================================================
+  (function () {
+    var stageDiv = el('wt-stage'), controls = el('wt-step-controls');
+
+    function mkStage(w, h, label) {
+      stageDiv.innerHTML = '';
+      return d3.select(stageDiv).append('svg')
+        .attr('viewBox', '0 0 ' + w + ' ' + h)
+        .attr('role', 'img').attr('aria-label', label);
+    }
+    function note(msg) { el('wt-note').textContent = msg || ''; }
+    function btn(label, onClick) {
+      var b = document.createElement('button');
+      b.className = 'btn'; b.textContent = label; b.setAttribute('aria-label', label);
+      b.addEventListener('click', onClick);
+      controls.appendChild(b);
+      return b;
+    }
+    function fly(svg, a, b, color, ms, done) {
+      var dot = svg.append('circle').attr('class', 'flow-dot').attr('r', 6)
+        .attr('fill', color || C.orange).attr('cx', a.x).attr('cy', a.y);
+      dot.transition().duration(dur(ms || 700)).ease(d3.easeCubicInOut)
+        .attr('cx', b.x).attr('cy', b.y)
+        .on('end', function () { dot.transition().duration(dur(200)).attr('opacity', 0).remove(); if (done) done(); });
+    }
+    function fileIcon(svg, x, y, color) {
+      var g = svg.append('g').attr('transform', 'translate(' + x + ',' + y + ')');
+      g.append('path').attr('d', 'M0,0 h14 l6,6 v18 h-20 z')
+        .attr('fill', C.surfaceRaised).attr('stroke', color || C.purple).attr('stroke-width', 1.4);
+      return g;
+    }
+    function diskIcon(svg, x, y, w, label) {
+      var g = svg.append('g');
+      g.append('rect').attr('x', x).attr('y', y).attr('width', w).attr('height', 56)
+        .attr('rx', 8).attr('fill', C.surfaceRaised).attr('stroke', C.border);
+      g.append('text').attr('class', 'svg-text').attr('x', x + w / 2).attr('y', y + 72)
+        .attr('text-anchor', 'middle').text(label);
+      return g;
+    }
+
+    // -- B-tree drawing used by steps 1 and 6 --------------------
+    function drawBTree(svg, cx, topY, leaves, title) {
+      var g = svg.append('g');
+      var rootW = 150, leafW = 118, leafGap = 16;
+      var totalW = leaves.length * leafW + (leaves.length - 1) * leafGap;
+      var leftX = cx - totalW / 2;
+      g.append('rect').attr('x', cx - rootW / 2).attr('y', topY).attr('width', rootW).attr('height', 30)
+        .attr('rx', 6).attr('fill', C.surfaceRaised).attr('stroke', C.purple);
+      g.append('text').attr('class', 'svg-text').attr('x', cx).attr('y', topY + 19)
+        .attr('text-anchor', 'middle').attr('fill', C.textPrimary).text(title || 'root: key ranges');
+      var leafG = [];
+      leaves.forEach(function (keys, i) {
+        var lx = leftX + i * (leafW + leafGap);
+        g.append('line').attr('x1', cx).attr('y1', topY + 30)
+          .attr('x2', lx + leafW / 2).attr('y2', topY + 62).attr('stroke', C.border);
+        var lg = g.append('g');
+        lg.append('rect').attr('x', lx).attr('y', topY + 62).attr('width', leafW)
+          .attr('height', 22 + keys.length * 15).attr('rx', 6)
+          .attr('fill', C.surface).attr('stroke', C.border);
+        keys.forEach(function (k, j) {
+          lg.append('text').attr('class', 'svg-text').attr('x', lx + 8).attr('y', topY + 80 + j * 15)
+            .attr('font-size', 10).text(k);
+        });
+        leafG.push({ g: lg, x: lx, y: topY + 62, w: leafW, keys: keys.length });
+      });
+      return leafG;
+    }
+
+    var inserted = 0;
+    var STEPS = [
+      // ---------- STEP 1 ----------
+      {
+        title: 'Step 1 — What is BoltDB (bbolt)?',
+        body: '<p>BoltDB (today maintained as <code>etcd-io/bbolt</code>) is an <strong>embedded key-value store for Go</strong>. No server, no network — just a library that stores sorted keys as <strong>B-trees inside a single <code>.db</code> file</strong> on disk.</p>' +
+          '<p>Loki\'s key format: bucket = <code>{table_name}</code>, key = <code>{label_fingerprint}:{from}:{through}</code> &rarr; value = <code>{chunk_ref}</code>.</p>' +
+          '<p><strong>Key insight:</strong> a BoltDB file is just one file per ingester per day. It\'s lightweight — but it\'s also <em>isolated</em>: no sharing, no coordination between writers.</p>' +
+          '<span class="badge-source">Source: github.com/boltdb/bolt (deprecated &rarr; etcd-io/bbolt)</span>',
+        render: function () {
+          var svg = mkStage(760, 240, 'A B-tree inside one BoltDB file: a root node pointing to sorted leaf nodes of index keys. Pressing Insert adds a key to the correct leaf.');
+          svg.append('text').attr('class', 'svg-text').attr('x', 380).attr('y', 18)
+            .attr('text-anchor', 'middle').attr('fill', C.purple).text('index_19737.db — one B-tree, sorted keys');
+          var leaves = drawBTree(svg, 380, 34, [
+            ['1a2f:t0:t99 → c_01', '1a2f:t100:t199 → c_02'],
+            ['7b3c:t0:t99 → c_03'],
+            ['e91d:t0:t99 → c_05', 'e91d:t100:t199 → c_06']
+          ]);
+          inserted = 0;
+          btn('Insert index entry ▸', function () {
+            if (inserted >= 3) { note('Leaf is full in this demo — in real BoltDB the page would split.'); return; }
+            var leaf = leaves[1];
+            var keyTexts = ['7b3c:t100:t199 → c_04', '7b3c:t200:t299 → c_07', '7b3c:t300:t399 → c_09'];
+            var y = leaf.y + 18 + (leaf.keys + inserted) * 15;
+            leaf.g.select('rect').transition().duration(dur(250)).attr('height', 22 + (leaf.keys + inserted + 1) * 15);
+            var t = leaf.g.append('text').attr('class', 'svg-text').attr('x', leaf.x + 8).attr('y', y)
+              .attr('font-size', 10).attr('fill', C.orange).attr('opacity', 0).text(keyTexts[inserted]);
+            t.transition().duration(dur(400)).attr('opacity', 1)
+              .transition().delay(dur(700)).duration(dur(600)).attr('fill', C.textSecondary);
+            inserted++;
+            note('Inserted sorted: keys for the same fingerprint sit next to each other → range scans are cheap.');
+          });
+        }
+      },
+      // ---------- STEP 2 ----------
+      {
+        title: 'Step 2 — Local index write in an Ingester',
+        body: '<p>When an Ingester flushes (or updates) a chunk, it writes the index entry to its <strong>LOCAL</strong> BoltDB file at <code>/loki/index/index_{table_name}.db</code> — where <code>table_name</code> is <em>days since the Unix epoch</em>, so there is exactly one file per day.</p>' +
+          '<p><strong>Key insight:</strong> each ingester writes ONLY to its own file. With <code>replication_factor=3</code>, three ingesters each write the <em>same stream\'s</em> index entry to three <em>separate</em> files. No coordination — and no shared index.</p>' +
+          '<span class="badge-source">Source: grafana/loki/pkg/storage/stores/shipper/boltdb/</span>',
+        render: function () {
+          var svg = mkStage(760, 230, 'An Ingester hexagon writing an index entry to its own local BoltDB file on disk.');
+          var hx = { x: 160, y: 100 };
+          svg.append('path').attr('d', S.hexPath(hx.x, hx.y, 52)).attr('class', 'hex-tile hex-2x');
+          svg.append('text').attr('class', 'hex-label-svg').attr('x', hx.x).attr('y', hx.y + 4).text('Ingester 2');
+          diskIcon(svg, 420, 60, 280, 'local disk — /loki/index/index_19737.db');
+          var rows = 0;
+          btn('Flush a chunk ▸', function () {
+            if (rows >= 4) { note('File keeps growing all day; tomorrow a new index_19738.db starts.'); return; }
+            fly(svg, { x: hx.x + 50, y: hx.y }, { x: 440, y: 88 }, C.purple, 700, function () {
+              var entries = ['1a2f:t100:t200 → chunk_0042', '1a2f:t200:t300 → chunk_0043', '9c1b:t100:t200 → chunk_0044', '9c1b:t200:t300 → chunk_0045'];
+              svg.append('text').attr('class', 'svg-text').attr('x', 436).attr('y', 84 + rows * 14)
+                .attr('font-size', 10).attr('fill', C.orange).attr('opacity', 0).text(entries[rows])
+                .transition().duration(dur(350)).attr('opacity', 1);
+              rows++;
+              note('Index entry written locally — object storage has NOT seen it yet.');
+            });
+          });
+        }
+      },
+      // ---------- STEP 3 ----------
+      {
+        title: 'Step 3 — The shipping loop (~every 1 minute)',
+        body: '<p>Every ~1 minute the BoltDB Shipper compares local files against object storage and uploads anything new or changed, to <code>{prefix}/{table}/{ingester_id}/index.db</code>.</p>' +
+          '<p><strong>The fragmentation problem appears here:</strong> 3 ingesters × 7 days = <strong>21 separate index files</strong> in the bucket. Before compaction, your object storage holds dozens of small, partial index files.</p>' +
+          '<span class="badge-source">Source: grafana.com/docs/loki/latest/operations/storage/boltdb-shipper/</span>',
+        render: function () {
+          var svg = mkStage(760, 280, 'The shipping loop: a local BoltDB file is uploaded to an S3 bucket; fast-forwarding fills the bucket with 21 fragment files from 3 ingesters over 7 days.');
+          diskIcon(svg, 40, 80, 200, 'ingester local disk');
+          fileIcon(svg, 125, 95, C.orange);
+          // bucket
+          svg.append('rect').attr('x', 420, 30).attr('y', 30).attr('width', 310).attr('height', 215)
+            .attr('rx', 10).attr('fill', C.surface).attr('stroke', C.border);
+          svg.append('text').attr('class', 'svg-text').attr('x', 575).attr('y', 264)
+            .attr('text-anchor', 'middle').text('object storage — index/{table}/{ingester_id}/');
+          var countT = svg.append('text').attr('class', 'svg-text').attr('x', 575).attr('y', 50)
+            .attr('text-anchor', 'middle').attr('fill', C.warn).text('0 index files');
+          var shipped = 0;
+          function addFile(animate) {
+            var col = shipped % 7, row = Math.floor(shipped / 7);
+            var fx = 440 + col * 41, fy = 64 + row * 56;
+            if (animate) fly(svg, { x: 145, y: 105 }, { x: fx + 10, y: fy + 12 }, C.purple, 800);
+            setTimeout(function () {
+              fileIcon(svg, fx, fy, row === 0 ? C.orange : C.purple);
+              svg.append('text').attr('class', 'svg-text').attr('x', fx + 10).attr('y', fy + 38)
+                .attr('text-anchor', 'middle').attr('font-size', 8).text('ing-' + row + '/d' + col);
+              shipped++;
+              countT.text(shipped + ' index files');
+            }, animate ? dur(800) : 0);
+          }
+          btn('Run sync now (~1 min loop) ▸', function () {
+            if (shipped >= 21) { note('Bucket is full for the week — 21 fragments waiting for the Compactor (step 5).'); return; }
+            addFile(true);
+            note('Shipper diff: local file is new/changed → upload. Next check in ~60s.');
+          });
+          btn('Fast-forward: 3 ingesters × 7 days', function () {
+            var target = 21;
+            var iv = setInterval(function () {
+              if (shipped >= target) { clearInterval(iv); note('21 fragment files — every querier now has to know about all of them.'); return; }
+              addFile(false);
+            }, dur(90) + 10);
+          });
+        }
+      },
+      // ---------- STEP 4 ----------
+      {
+        title: 'Step 4 — How Queriers read the index',
+        body: '<p>A Querier (or Index Gateway) answering its first query — or recovering from a cache miss — must <strong>download ALL relevant index files</strong> from object storage into a local cache at <code>/loki/boltdb-cache/</code>, then keep syncing new uploads from ingesters.</p>' +
+          '<p><strong>The cold-start problem:</strong> a fresh Querier may need hundreds of files before it can answer its first query. During rolling restarts this is real operational pain.</p>' +
+          '<span class="badge-source">Source: grafana.com/docs/loki/latest/operations/storage/boltdb-shipper/ — queriers</span>',
+        render: function () {
+          var svg = mkStage(760, 260, 'A new Querier downloading all 21 index files from object storage into its local cache before it can serve its first query.');
+          svg.append('rect').attr('x', 40).attr('y', 40).attr('width', 230).attr('height', 170)
+            .attr('rx', 10).attr('fill', C.surface).attr('stroke', C.border);
+          svg.append('text').attr('class', 'svg-text').attr('x', 155).attr('y', 230)
+            .attr('text-anchor', 'middle').text('object storage — 21 index fragments');
+          for (var i = 0; i < 21; i++) {
+            fileIcon(svg, 56 + (i % 7) * 30, 56 + Math.floor(i / 7) * 50, C.purple);
+          }
+          var q = { x: 560, y: 105 };
+          svg.append('path').attr('d', S.hexPath(q.x, q.y, 52)).attr('class', 'hex-tile hex-read');
+          svg.append('text').attr('class', 'hex-label-svg').attr('x', q.x).attr('y', q.y + 4).text('Querier');
+          diskIcon(svg, 480, 180, 170, '/loki/boltdb-cache/');
+          var prog = svg.append('text').attr('class', 'svg-text').attr('x', q.x).attr('y', 35)
+            .attr('text-anchor', 'middle').attr('fill', C.warn).text('cache empty — cannot answer queries');
+          var running = false;
+          btn('Start a fresh Querier ▸', function () {
+            if (running) return; running = true;
+            var got = 0;
+            function next() {
+              if (got >= 21) {
+                prog.text('21/21 downloaded — first query can now execute ✓').attr('fill', C.green);
+                note('Only now can this Querier answer anything. Multiply by every querier you run.');
+                return;
+              }
+              fly(svg, { x: 66 + (got % 7) * 30, y: 66 + Math.floor(got / 7) * 50 }, { x: 540, y: 200 }, C.blue, 320, function () {
+                got++;
+                prog.text('downloading index files… ' + got + '/21');
+                next();
+              });
+            }
+            next();
+          });
+        }
+      },
+      // ---------- STEP 5 ----------
+      {
+        title: 'Step 5 — Compaction',
+        body: '<p>The Compactor runs on a schedule (typically every 10 minutes): download all per-ingester files for a table, <strong>merge them into one B-tree</strong>, re-upload a single file, delete the fragments.</p>' +
+          '<p><strong>Why 22KB and not 30KB?</strong> All 3 ingesters indexed the <em>same</em> streams (replication factor 3), so most keys are duplicates that merge away.</p>' +
+          '<span class="badge-source">Source: grafana/loki/pkg/compactor/</span>',
+        render: function () {
+          var svg = mkStage(760, 250, 'Three per-ingester index files of 10 kilobytes each merging through the Compactor into one 22 kilobyte compacted file.');
+          var srcs = [];
+          ['ingester-0', 'ingester-1', 'ingester-2'].forEach(function (n, i) {
+            var y = 30 + i * 70;
+            var g = svg.append('g');
+            g.append('rect').attr('x', 60).attr('y', y).attr('width', 180).attr('height', 44)
+              .attr('rx', 7).attr('fill', C.surfaceRaised).attr('stroke', C.purple);
+            g.append('text').attr('class', 'svg-text').attr('x', 72).attr('y', y + 19).attr('fill', C.textPrimary).text(n + '/index.db');
+            g.append('text').attr('class', 'svg-text').attr('x', 72).attr('y', y + 35).text('10 KB · partial B-tree');
+            srcs.push({ g: g, x: 240, y: y + 22 });
+          });
+          var cp = { x: 420, y: 122 };
+          svg.append('path').attr('d', S.hexPath(cp.x, cp.y, 50)).attr('class', 'hex-tile hex-2x');
+          svg.append('text').attr('class', 'hex-label-svg').attr('x', cp.x).attr('y', cp.y + 4).text('Compactor');
+          var done = false;
+          btn('Run compaction ▸', function () {
+            if (done) return; done = true;
+            var n = 0;
+            srcs.forEach(function (s) {
+              fly(svg, { x: s.x, y: s.y }, { x: cp.x - 40, y: cp.y }, C.purple, 700, function () {
+                s.g.transition().duration(dur(400)).attr('opacity', 0.22);
+                if (++n === 3) {
+                  fly(svg, { x: cp.x + 40, y: cp.y }, { x: 580, y: 122 }, C.green, 700, function () {
+                    var g = svg.append('g').attr('opacity', 0);
+                    g.append('rect').attr('x', 540).attr('y', 100).attr('width', 190).attr('height', 44)
+                      .attr('rx', 7).attr('fill', C.surfaceRaised).attr('stroke', C.green);
+                    g.append('text').attr('class', 'svg-text').attr('x', 552).attr('y', 119).attr('fill', C.green).text('compacted/index.db');
+                    g.append('text').attr('class', 'svg-text').attr('x', 552).attr('y', 135).text('22 KB · merged + deduplicated');
+                    g.transition().duration(dur(400)).attr('opacity', 1);
+                    note('10 + 10 + 10 KB → 22 KB: replicated entries deduplicate during the merge.');
+                  });
+                }
+              });
+            });
+          });
+        }
+      },
+      // ---------- STEP 6 ----------
+      {
+        title: 'Step 6 — Query execution against the BoltDB index',
+        body: '<p><strong>Complexity callout:</strong> each label filter = one full B-tree scan. N labels = N scans + an N-way in-memory intersection. For 4-label queries this gets expensive — Chapter 5 quantifies it, Chapter 6 shows TSDB\'s fix.</p>' +
+          '<span class="badge-source">Source: grafana/loki/pkg/storage/stores/shipper/boltdb/ — query path</span>',
+        render: function () {
+          stageDiv.innerHTML =
+            '<p style="margin:0 0 0.6rem"><code>{app="nginx", env="prod"} |= "error"</code> against the local BoltDB cache:</p>' +
+            '<ol class="wt-log" id="wt6-log">' +
+            '<li>1 · Open the relevant <code>.db</code> file(s) for the queried time range</li>' +
+            '<li>2 · Scan B-tree for <code>app=nginx</code> → chunk refs <span class="mono" style="color:var(--accent-purple)">[A, B, C, D, E, F]</span></li>' +
+            '<li>3 · Scan again for <code>env=prod</code> → <span class="mono" style="color:var(--accent-purple)">[A, C, E, G, H]</span></li>' +
+            '<li>4 · In-memory intersection → <span class="mono" style="color:var(--accent-orange)">[A, C, E]</span></li>' +
+            '<li>5 · Fetch chunks A, C, E from object storage</li>' +
+            '<li>6 · Decompress, scan each line for <code>"error"</code>, return matches</li>' +
+            '</ol>' +
+            '<div id="wt6-venn" style="display:flex;gap:0.4rem;flex-wrap:wrap;margin-top:0.8rem;min-height:40px" aria-hidden="true"></div>';
+          var ran = false;
+          btn('Run query ▸', function () {
+            if (ran) return; ran = true;
+            var items = stageDiv.querySelectorAll('#wt6-log li');
+            items.forEach(function (li, i) {
+              setTimeout(function () { li.classList.add('shown'); }, dur(i * 550));
+            });
+            setTimeout(function () {
+              var venn = el('wt6-venn');
+              var A = ['A', 'B', 'C', 'D', 'E', 'F'], B = ['A', 'C', 'E', 'G', 'H'];
+              var both = ['A', 'C', 'E'];
+              var html = '<span class="label" style="width:100%">result sets</span>';
+              A.forEach(function (k) {
+                html += '<span class="chip ' + (both.indexOf(k) >= 0 ? 'orange' : 'purple') + '">' + k + '</span>';
+              });
+              html += '<span class="text-muted mono" style="padding:0.25rem">∩</span>';
+              B.forEach(function (k) {
+                html += '<span class="chip ' + (both.indexOf(k) >= 0 ? 'orange' : 'purple') + '">' + k + '</span>';
+              });
+              html += '<span class="text-muted mono" style="padding:0.25rem">=</span>';
+              both.forEach(function (k) { html += '<span class="chip orange">' + k + ' ✓ fetch</span>'; });
+              venn.innerHTML = html;
+              note('2 full B-tree scans + 1 in-memory merge to find 3 chunks. Every extra label adds a full scan.');
+            }, dur(6 * 550));
+          });
+        }
+      }
+    ];
+
+    var cur = 0;
+    var dots = el('wt-dots');
+    STEPS.forEach(function (st, i) {
+      var b = document.createElement('button');
+      b.className = 'wt-step-btn'; b.textContent = i + 1;
+      b.setAttribute('aria-label', 'Go to step ' + (i + 1));
+      b.addEventListener('click', function () { show(i); });
+      dots.appendChild(b);
+    });
+    function show(i) {
+      cur = Math.max(0, Math.min(STEPS.length - 1, i));
+      el('wt-title').textContent = STEPS[cur].title;
+      el('wt-body').innerHTML = STEPS[cur].body;
+      el('wt-step-label').textContent = 'Step ' + (cur + 1) + ' of 6';
+      controls.innerHTML = '';
+      note('');
+      dots.querySelectorAll('.wt-step-btn').forEach(function (b, j) {
+        b.setAttribute('aria-current', j === cur ? 'true' : 'false');
+      });
+      STEPS[cur].render();
+    }
+    el('wt-prev').addEventListener('click', function () { show(cur - 1); });
+    el('wt-next').addEventListener('click', function () { show(cur + 1); });
+    // Render only when scrolled into view (mobile perf), then it stays.
+    S.onVisible(el('wt'), { enter: function () { if (!stageDiv.hasChildNodes()) show(0); }, once: true });
+  })();
+
+  // ============================================================
+  // --- Section B: Chunk format anatomy (clickable SVG) ---
+  // Source: https://grafana.com/docs/loki/latest/get-started/architecture/ (chunk format)
+  // ============================================================
+  (function () {
+    var REGIONS = [
+      { id: 'magic', side: 'header', label: 'MagicNumber (4B) · version (1B) · encoding (1B)', h: 40,
+        desc: '<strong>MagicNumber:</strong> a fixed 4-byte sentinel that identifies this file as a Loki chunk — used for file-format validation.<br><br><strong>version</strong> identifies the chunk format version. <strong>encoding</strong> identifies the compression algorithm: 0=none, 1=gzip, 2=lz4-64k, 3=snappy, 4=lz4-256k, 5=lz4-1M, 6=lz4, 7=flate, 8=zstd. Snappy (3) is the default as of Loki 2.x.' },
+      { id: 'smeta', side: 'metadata', label: '#structuredMetadata (uvarint)', h: 32,
+        desc: '<strong>structuredMetadata count:</strong> introduced in Loki 2.9/3.0. Stores non-indexed per-chunk metadata labels (like OTel resource attributes). In Loki 2.x chunks this section exists but is empty. Chapter 8 is all about what goes in here in 3.x.' },
+      { id: 'labels', side: 'metadata', label: 'label-N length (uvarint) · label-N value (bytes) · …', h: 46,
+        desc: '<strong>Labels section:</strong> the stream\'s label names and values, each length-prefixed with a uvarint. This makes every chunk self-describing — you can reconstruct which stream it belongs to from the chunk alone, without the index.' },
+      { id: 'metacrc', side: 'metadata', label: 'checksum (CRC32, 4B)', h: 32,
+        desc: '<strong>Metadata checksum:</strong> a CRC32 over the metadata section. If a byte flipped in transit or at rest, Loki detects it here instead of returning silently corrupt labels.' },
+      { id: 'blocks', side: 'data', label: 'Block 1 (compressed bytes) · checksum (4B)  /  Block 2 · …', h: 64,
+        desc: '<strong>Blocks:</strong> a block is a group of log entries, compressed together. Compressing in blocks (not the whole chunk) allows random access — you can skip blocks whose time range doesn\'t overlap your query <em>without decompressing them</em>. Each block carries its own CRC32.' },
+      { id: 'nblocks', side: 'index', label: '#blocks (uvarint)', h: 32,
+        desc: '<strong>Block count:</strong> how many data blocks follow. Read together with the block index entries below, it lets a reader iterate the chunk without parsing the data itself.' },
+      { id: 'bindex', side: 'index', label: '#entries · mint · maxt · offset · len   (one row per block)', h: 50,
+        desc: '<strong>Block index entries — the chunk\'s table of contents:</strong> each block\'s entry count, time range, byte offset, and length, so Loki can seek straight to one block.<br><br><strong>mint / maxt:</strong> minimum and maximum Unix-nanosecond timestamps in the block. This is how Loki skips entire blocks without decompressing: if your query is 10:00–11:00 and a block\'s maxt is 09:59, skip it entirely.' },
+      { id: 'bcrc', side: 'index', label: 'checksum (blocks section)', h: 32,
+        desc: '<strong>Blocks-section checksum:</strong> integrity check over the block index so a corrupted table of contents can\'t silently point reads at the wrong offsets.' },
+      { id: 'toc', side: 'TOC', label: 'metadata offset (uvarint) · blocks offset (uvarint)', h: 40,
+        desc: '<strong>TOC (Table of Contents):</strong> written at the very end of the file, it stores the byte offsets of the metadata and blocks-index sections. A reader seeks to the end first, reads the TOC, then jumps directly to whichever section it needs — classic footer-directed random access.' }
+    ];
+
+    var W = 470, PAD = 8, y = PAD;
+    var totalH = REGIONS.reduce(function (a, r) { return a + r.h + 6; }, PAD * 2);
+    var svg = d3.select('#anatomy-svg').append('svg')
+      .attr('viewBox', '0 0 ' + W + ' ' + totalH)
+      .attr('role', 'img')
+      .attr('aria-label', 'Loki chunk binary layout: header, structured metadata count, labels, metadata checksum, compressed data blocks, block count, block index entries, blocks checksum, and table of contents. Each region is clickable.');
+    var explain = el('anatomy-explain');
+
+    REGIONS.forEach(function (r) {
+      var g = svg.append('g').attr('class', 'anatomy-row')
+        .attr('tabindex', 0).attr('role', 'button')
+        .attr('aria-label', r.label + ' — activate to inspect');
+      g.append('rect').attr('class', 'anat-rect')
+        .attr('x', 90).attr('y', y).attr('width', W - 90 - PAD).attr('height', r.h).attr('rx', 5);
+      g.append('text').attr('class', 'anat-side').attr('x', 82).attr('y', y + r.h / 2 + 3)
+        .attr('text-anchor', 'end').text(r.side);
+      var words = r.label.split(' · ');
+      if (words.length > 2 && r.h >= 46) {
+        g.append('text').attr('class', 'anat-label').attr('x', 102).attr('y', y + r.h / 2 - 4).text(words.slice(0, 2).join(' · '));
+        g.append('text').attr('class', 'anat-label').attr('x', 102).attr('y', y + r.h / 2 + 12).text(words.slice(2).join(' · '));
+      } else {
+        g.append('text').attr('class', 'anat-label').attr('x', 102).attr('y', y + r.h / 2 + 4).text(r.label);
+      }
+      function select() {
+        svg.selectAll('.anatomy-row').classed('selected', false);
+        g.classed('selected', true);
+        explain.innerHTML = '<div class="label" style="color:var(--accent-orange)">' + r.side + ' — byte region</div><p style="margin:0.4rem 0 0;font-size:0.9rem">' + r.desc + '</p>';
+      }
+      g.on('click', select);
+      g.on('keydown', function (ev) {
+        if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); select(); }
+      });
+      y += r.h + 6;
+    });
+  })();
+
+  // ============================================================
+  // --- Section C: Concrete byte-encoding example ---
+  // Real primitives: big-endian magic, Go uvarint, CRC32-Castagnoli.
+  // Source: grafana/loki/pkg/chunkenc/memchunk.go (magicNumber, format)
+  // ============================================================
+  (function () {
+    var enc = new TextEncoder();
+    function uvarint(n) { // Go binary.PutUvarint for Number-range ints
+      var out = [];
+      while (n >= 0x80) { out.push((n & 0x7f) | 0x80); n = Math.floor(n / 128); }
+      out.push(n); return out;
+    }
+    function uvarintBig(n) { // BigInt variant for ns timestamps (> 2^53)
+      n = BigInt(n); var out = [];
+      while (n >= 0x80n) { out.push(Number(n & 0x7fn) | 0x80); n >>= 7n; }
+      out.push(Number(n)); return out;
+    }
+    // CRC32-Castagnoli (poly 0x82F63B78 reflected) — what Loki uses for chunk checksums
+    var CRC_T = (function () {
+      var t = [], c;
+      for (var n = 0; n < 256; n++) {
+        c = n;
+        for (var k = 0; k < 8; k++) c = (c & 1) ? ((c >>> 1) ^ 0x82F63B78) : (c >>> 1);
+        t[n] = c >>> 0;
+      }
+      return t;
+    })();
+    function crc32c(bytes) {
+      var c = 0xFFFFFFFF;
+      for (var i = 0; i < bytes.length; i++) c = (c >>> 8) ^ CRC_T[(c ^ bytes[i]) & 0xFF];
+      c = (c ^ 0xFFFFFFFF) >>> 0;
+      return [(c >>> 24) & 0xFF, (c >>> 16) & 0xFF, (c >>> 8) & 0xFF, c & 0xFF];
+    }
+    function hx(arr) {
+      return arr.map(function (b) { return (b < 16 ? '0' : '') + b.toString(16).toUpperCase(); }).join(' ');
+    }
+    function strBytes(s) { return Array.prototype.slice.call(enc.encode(s)); }
+
+    var LINES = [
+      'GET /api/users 200 45ms',
+      'GET /api/orders 500 err',
+      'POST /api/login 200 18ms'
+    ];
+    var MINT = '1705314600000000000'; // 2024-01-15T10:30:00Z in Unix ns
+    var DELTAS = [0, 1000000000, 2500000000]; // +0s, +1s, +2.5s in ns
+
+    var rows = [];
+    function row(label, spans, note) { rows.push({ label: label, spans: spans, note: note }); }
+
+    // header
+    row('header', [
+      { cls: 'bx-magic', b: [0x01, 0x2E, 0xE5, 0x6A] },
+      { cls: 'bx-ver', b: [0x03] },
+      { cls: 'bx-ver', b: [0x03] }
+    ], 'magic 0x012EE56A (big-endian) · version 3 (Loki 2.x format) · encoding 3 = snappy');
+
+    // metadata: label count + name/value pairs (len-prefixed)
+    var metaBytes = [];
+    var labelPairs = [['app', 'nginx'], ['env', 'prod']];
+    var countB = uvarint(labelPairs.length);
+    metaBytes = metaBytes.concat(countB);
+    row('metadata · #labels', [{ cls: 'bx-uv', b: countB }], 'uvarint(2) — two label pairs follow');
+    labelPairs.forEach(function (p) {
+      p.forEach(function (s) {
+        var sb = strBytes(s), lb = uvarint(sb.length);
+        metaBytes = metaBytes.concat(lb, sb);
+        row('  "' + s + '"', [
+          { cls: 'bx-len', b: lb },
+          { cls: 'bx-line', b: sb }
+        ], 'uvarint length ' + sb.length + ' + UTF-8 bytes');
+      });
+    });
+    var metaCrc = crc32c(metaBytes);
+    row('metadata · CRC32-C', [{ cls: 'bx-crc', b: metaCrc }], 'computed live over the ' + metaBytes.length + ' metadata bytes above');
+
+    // block 1: entries = uvarint(ts or delta) + uvarint(len) + bytes
+    var blockBytes = [];
+    LINES.forEach(function (line, i) {
+      var tsB = i === 0 ? uvarintBig(MINT) : uvarint(DELTAS[i]);
+      var lb = strBytes(line);
+      var lenB = uvarint(lb.length);
+      blockBytes = blockBytes.concat(tsB, lenB, lb);
+      row('entry ' + (i + 1) + (i === 0 ? ' · ts (ns)' : ' · Δts'), [
+        { cls: 'bx-ts', b: tsB },
+        { cls: 'bx-len', b: lenB },
+        { cls: 'bx-line', b: lb }
+      ], (i === 0 ? 'uvarint(' + MINT + ') — full first timestamp' : 'uvarint(+' + (DELTAS[i] / 1e9) + 's) — delta from previous') + ' · len ' + lb.length + ' · line bytes');
+    });
+    var blockCrc = crc32c(blockBytes);
+    row('block 1 · CRC32-C', [{ cls: 'bx-crc', b: blockCrc }], 'checksum of the block (real Loki checksums the snappy-compressed bytes)');
+
+    // block index + TOC
+    var nb = uvarint(1);
+    var bIdx = [].concat(uvarint(3), uvarintBig(MINT), uvarintBig(BigInt(MINT) + BigInt(DELTAS[2])), uvarint(6), uvarint(blockBytes.length));
+    row('#blocks', [{ cls: 'bx-uv', b: nb }], 'uvarint(1) — one block in this tiny chunk');
+    row('block 1 index entry', [{ cls: 'bx-uv', b: bIdx }], '#entries=3 · mint · maxt (uvarint ns) · offset=6 · len=' + blockBytes.length);
+    var tocOff1 = 6 + blockBytes.length + 4;
+    row('TOC', [{ cls: 'bx-uv', b: [].concat(uvarint(tocOff1), uvarint(tocOff1 + metaBytes.length + 4)) }], 'byte offsets of the metadata and block-index sections — read from the file end first');
+
+    var LEGEND = [
+      ['bx-magic', 'magic number'], ['bx-ver', 'version / encoding'], ['bx-uv', 'uvarint counts & offsets'],
+      ['bx-ts', 'timestamps'], ['bx-len', 'length prefixes'], ['bx-line', 'label / log bytes'], ['bx-crc', 'CRC32-C checksums']
+    ];
+    el('bytes-legend').innerHTML = LEGEND.map(function (l) {
+      return '<span class="chip" role="listitem"><span class="' + l[0] + '">■&nbsp;</span>' + l[1] + '</span>';
+    }).join('');
+
+    el('bytes-out').innerHTML = rows.map(function (r) {
+      var spans = r.spans.map(function (sp) {
+        return '<span class="bx ' + sp.cls + '">' + hx(sp.b) + '</span>';
+      }).join(' ');
+      return '<div class="bytes-row"><span class="bytes-label">' + esc(r.label) + '</span>' + spans + '</div>' +
+        (r.note ? '<div class="bytes-note">└ ' + esc(r.note) + '</div>' : '');
+    }).join('');
+
+    el('bytes-caption').textContent =
+      'Teaching simplifications: entry timestamps here are plain uvarints (real Loki uses signed varint deltas), ' +
+      'and the block is shown uncompressed — in a real chunk these ' + blockBytes.length + ' block bytes would be ' +
+      'snappy-compressed before writing. The magic number, uvarint encoding, and CRC32-Castagnoli checksums are computed for real.';
+  })();
+
+  // ============================================================
+  // --- Section D: Lab 1 — full in-browser Loki 2.x simulation ---
+  // All state lives in JS objects; nothing leaves the page.
+  // ============================================================
+  (function () {
+    var DEFAULT_LOGS = [
+      '10.0.1.5 - GET /api/users 200 45ms',
+      '10.0.1.9 - GET /api/orders 500 error: upstream timeout',
+      '10.0.2.3 - POST /api/login 200 18ms',
+      '10.0.1.5 - GET /api/cart 200 33ms',
+      '10.0.7.1 - GET /api/orders 500 error: db connection failed',
+      '10.0.2.8 - GET /healthz 200 2ms'
+    ].join('\n');
+    var TABLE = 'index_19737';
+    var SNAPPY_RATIO = 0.11; // approximated snappy ratio for repetitive logs (~10:1)
+    var state, tsCounter;
+
+    function freshState() {
+      tsCounter = 0;
+      return {
+        labels: { app: 'nginx', env: 'prod' },
+        sends: 0,
+        chunkSeq: 1,
+        chunks: [],          // deduped object-storage chunks
+        files: {},           // 'ingester-0' -> [{key, ref}]
+        compacted: []        // merged entries after compaction
+      };
+    }
+
+    // ---------- Panel B: mini write-path diagram ----------
+    var N = {
+      dist: { x: 62, y: 150, label: 'Distrib.' },
+      i0: { x: 210, y: 58, label: 'Ing 0' },
+      i1: { x: 210, y: 150, label: 'Ing 1' },
+      i2: { x: 210, y: 242, label: 'Ing 2' },
+      s3: { x: 352, y: 150, label: 'S3' }
+    };
+    var TIPS = {
+      dist: 'Validates labels, hashes the stream (FNV32), fans out to 3 ingesters.',
+      i0: 'Buffers the stream in an in-memory chunk + WAL; flushes to S3.',
+      i1: 'Replica 2 of 3 — same chunk, its own BoltDB index file.',
+      i2: 'Replica 3 of 3 — same chunk, its own BoltDB index file.',
+      s3: 'Object storage: deduplicated chunks + per-ingester index files.'
+    };
+    var archSvg = d3.select('#lab-arch').append('svg')
+      .attr('viewBox', '0 0 420 300').attr('role', 'img')
+      .attr('aria-label', 'Miniature Loki 2.x write path: Distributor fanning out to three Ingesters, which flush chunks and ship index files to object storage.');
+    [['dist', 'i0'], ['dist', 'i1'], ['dist', 'i2'], ['i0', 's3'], ['i1', 's3'], ['i2', 's3']].forEach(function (e) {
+      archSvg.append('line').attr('class', 'edge')
+        .attr('x1', N[e[0]].x).attr('y1', N[e[0]].y).attr('x2', N[e[1]].x).attr('y2', N[e[1]].y)
+        .attr('stroke', C.border).attr('stroke-width', 1.4);
+    });
+    Object.keys(N).forEach(function (k) {
+      var n = N[k];
+      var g = archSvg.append('g');
+      g.append('path').attr('d', S.hexPath(n.x, n.y, 38)).attr('class', 'hex-tile hex-2x').attr('id', 'lab-hex-' + k);
+      g.append('text').attr('class', 'hex-label-svg').attr('x', n.x).attr('y', n.y + 4).attr('font-size', 10).text(n.label);
+      if (window.tippy) tippy(g.node(), { content: TIPS[k], theme: 'loki', touch: ['hold', 300] });
+    });
+    function glow(keys, ms) {
+      keys.forEach(function (k) {
+        var t = d3.select('#lab-hex-' + k).classed('hex-active', true);
+        setTimeout(function () { t.classed('hex-active', false); }, dur(ms || 900) + 50);
+      });
+    }
+    function labFly(a, b, color, ms, done) {
+      var dot = archSvg.append('circle').attr('class', 'flow-dot').attr('r', 5)
+        .attr('fill', color).attr('cx', N[a].x).attr('cy', N[a].y);
+      dot.transition().duration(dur(ms || 600)).ease(d3.easeCubicInOut)
+        .attr('cx', N[b].x).attr('cy', N[b].y)
+        .on('end', function () { dot.remove(); if (done) done(); });
+    }
+
+    // ---------- Panel A: labels ----------
+    function renderLabels() {
+      var box = el('lab-label-chips');
+      var keys = Object.keys(state.labels);
+      box.innerHTML = keys.map(function (k) {
+        return '<span class="chip purple">' + esc(k) + '=' + esc(state.labels[k]) +
+          ' <button aria-label="Remove label ' + esc(k) + '" data-k="' + esc(k) + '" style="background:none;border:none;color:inherit;cursor:pointer;font-size:0.9em;padding:0 0 0 0.3em">✕</button></span>';
+      }).join('') || '<span class="text-muted" style="font-size:0.85rem">No labels — add at least one to send.</span>';
+      box.querySelectorAll('button').forEach(function (b) {
+        b.addEventListener('click', function () { delete state.labels[b.getAttribute('data-k')]; renderLabels(); });
+      });
+    }
+    el('lab-label-addbtn').addEventListener('click', function () {
+      var k = el('lab-label-k').value.trim(), v = el('lab-label-v').value.trim();
+      if (!/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(k)) { el('lab-send-msg').textContent = 'Label key must match [a-zA-Z_][a-zA-Z0-9_]* — just like real Loki.'; return; }
+      if (!v) { el('lab-send-msg').textContent = 'Label value required.'; return; }
+      state.labels[k] = v;
+      el('lab-label-k').value = ''; el('lab-label-v').value = '';
+      el('lab-send-msg').textContent = '';
+      renderLabels();
+    });
+
+    function labelString(labels) {
+      return '{' + Object.keys(labels).sort().map(function (k) { return k + '="' + labels[k] + '"'; }).join(', ') + '}';
+    }
+
+    // ---------- Send to Loki ----------
+    el('lab-send').addEventListener('click', function () {
+      var lines = el('lab-logs').value.split('\n').map(function (l) { return l.trim(); }).filter(Boolean);
+      if (!lines.length) { el('lab-send-msg').textContent = 'Type at least one log line.'; return; }
+      if (!Object.keys(state.labels).length) { el('lab-send-msg').textContent = 'Add at least one label — Loki rejects unlabeled streams.'; return; }
+
+      var labels = JSON.parse(JSON.stringify(state.labels));
+      var lstr = labelString(labels);
+      var fp = fnv32(lstr).toString(16);
+      var entries = lines.map(function (l) {
+        tsCounter++;
+        return { ts: new Date(1705314600000 + tsCounter * 1000).toISOString().replace('.000', ''), line: l };
+      });
+      var content = entries.map(function (e) { return e.line; }).join('\n');
+      var size = content.length + entries.length * 10;
+      var checksum = fnv32(lstr + '|' + content).toString(16);
+
+      // object storage dedupes replica uploads by content checksum
+      var chunk = null;
+      for (var i = 0; i < state.chunks.length; i++) {
+        if (state.chunks[i].checksum === checksum) { chunk = state.chunks[i]; break; }
+      }
+      var isNew = !chunk;
+      if (isNew) {
+        chunk = {
+          id: 'chunk_' + ('000' + state.chunkSeq++).slice(-4),
+          labels: labels, lstr: lstr, fp: fp, entries: entries,
+          size: size, csize: Math.max(40, Math.round(size * SNAPPY_RATIO)),
+          checksum: checksum
+        };
+        state.chunks.push(chunk);
+      }
+      var from = 't' + (tsCounter - entries.length + 1), through = 't' + tsCounter;
+      for (var ing = 0; ing < 3; ing++) {
+        var fname = 'ingester-' + ing;
+        if (!state.files[fname]) state.files[fname] = [];
+        state.files[fname].push({ key: fp + ':' + from + ':' + through, ref: chunk.id });
+      }
+      state.sends++;
+
+      // animate: distributor -> 3 ingesters -> S3 (chunk orange + index purple)
+      glow(['dist'], 600);
+      labFly('dist', 'i0', C.orange, 550);
+      labFly('dist', 'i1', C.orange, 550);
+      labFly('dist', 'i2', C.orange, 550, function () {
+        glow(['i0', 'i1', 'i2'], 700);
+        setTimeout(function () {
+          glow(['s3'], 900);
+          labFly('i1', 's3', C.orange, 650);   // chunk flush
+          ['i0', 'i1', 'i2'].forEach(function (k, j) {
+            setTimeout(function () { labFly(k, 's3', C.purple, 650); }, dur(150 * (j + 1))); // index ship ×3
+          });
+        }, dur(250));
+      });
+
+      el('lab-arch-msg').innerHTML = 'Stream <code>' + esc(lstr) + '</code> → fp <code>' + fp + '</code>. ' +
+        (isNew ? 'Chunk flushed (' + size + ' B → ' + chunk.csize + ' B snappy) + ' : 'Identical chunk deduplicated by checksum; ') +
+        '3 index entries shipped (one per ingester file).';
+      el('lab-send-msg').textContent = '✓ 204 No Content — quorum 2/3 acked';
+      renderStorage();
+      renderQueryChips();
+    });
+
+    // ---------- Panel C: storage inspector ----------
+    function renderStorage() {
+      // Index tab
+      var iv = el('lab-index-view');
+      var html = '';
+      if (state.compacted.length) {
+        html += '<div class="idx-file-title compacted">compacted/' + TABLE + '.db · ' + state.compacted.length + ' entries</div>';
+        html += idxTable(state.compacted);
+      }
+      Object.keys(state.files).sort().forEach(function (f) {
+        html += '<div class="idx-file-title">' + f + '/' + TABLE + '.db · ' + state.files[f].length + ' entries</div>';
+        html += idxTable(state.files[f]);
+      });
+      iv.innerHTML = html || '<p class="text-muted" style="font-size:0.85rem">Empty — press <em>Send to Loki</em>. Each of the 3 ingesters will write its own BoltDB file (that\'s the fragmentation).</p>';
+      el('lab-compact').classList.toggle('hidden', !(state.sends >= 5 && Object.keys(state.files).length));
+
+      // Chunks tab
+      var cv = el('lab-chunks-view');
+      cv.innerHTML = state.chunks.length
+        ? '<table class="mini-table"><thead><tr><th>chunk id</th><th>labels</th><th>lines</th><th>size</th><th>snappy</th></tr></thead><tbody>' +
+          state.chunks.map(function (c) {
+            return '<tr><td>' + c.id + '</td><td>' + esc(c.lstr) + '</td><td>' + c.entries.length + '</td><td>' + c.size + ' B</td><td>' + c.csize + ' B</td></tr>';
+          }).join('') + '</tbody></table>'
+        : '<p class="text-muted" style="font-size:0.85rem">No chunks yet.</p>';
+
+      // Stats tab
+      var idxFiles = Object.keys(state.files).length + (state.compacted.length ? 1 : 0);
+      var entries = state.compacted.length + Object.keys(state.files).reduce(function (a, f) { return a + state.files[f].length; }, 0);
+      var tb = state.chunks.reduce(function (a, c) { return a + c.size; }, 0);
+      var cb = state.chunks.reduce(function (a, c) { return a + c.csize; }, 0);
+      el('lab-stats-view').innerHTML = [
+        ['Index files', idxFiles], ['Index entries', entries],
+        ['Chunks', state.chunks.length], ['Writes sent', state.sends],
+        ['Total bytes', tb + ' B'], ['Compressed', cb + ' B']
+      ].map(function (s) {
+        return '<div class="stat-box"><div class="stat-num">' + s[1] + '</div><div class="stat-name">' + s[0] + '</div></div>';
+      }).join('');
+    }
+    function idxTable(entries) {
+      return '<table class="mini-table"><thead><tr><th>key (fp:from:through)</th><th>chunk ref</th></tr></thead><tbody>' +
+        entries.map(function (e) { return '<tr><td>' + e.key + '</td><td>' + e.ref + '</td></tr>'; }).join('') +
+        '</tbody></table>';
+    }
+    el('lab-compact').addEventListener('click', function () {
+      var seen = {};
+      state.compacted.forEach(function (e) { seen[e.key + '>' + e.ref] = e; });
+      Object.keys(state.files).forEach(function (f) {
+        state.files[f].forEach(function (e) { seen[e.key + '>' + e.ref] = e; });
+      });
+      var merged = Object.keys(seen).sort().map(function (k) { return seen[k]; });
+      var before = state.compacted.length + Object.keys(state.files).reduce(function (a, f) { return a + state.files[f].length; }, 0);
+      state.compacted = merged;
+      state.files = {};
+      renderStorage();
+      el('lab-arch-msg').innerHTML = 'Compactor: merged ' + before + ' entries from per-ingester files into <strong style="color:var(--accent-green)">' + merged.length + '</strong> (replica duplicates removed), single file re-uploaded, fragments deleted.';
+      glow(['s3'], 1000);
+    });
+
+    // tabs
+    [['index', 'tab-btn-index'], ['chunks', 'tab-btn-chunks'], ['stats', 'tab-btn-stats']].forEach(function (t) {
+      el(t[1]).addEventListener('click', function () {
+        ['index', 'chunks', 'stats'].forEach(function (n) {
+          el('lab-tab-' + n).classList.toggle('hidden', n !== t[0]);
+          el('tab-btn-' + n).setAttribute('aria-selected', String(n === t[0]));
+        });
+      });
+    });
+
+    // ---------- Query section ----------
+    var selected = {};
+    function renderQueryChips() {
+      var union = {};
+      state.chunks.forEach(function (c) {
+        Object.keys(c.labels).forEach(function (k) { union[k + '="' + c.labels[k] + '"'] = [k, c.labels[k]]; });
+      });
+      var keys = Object.keys(union).sort();
+      var box = el('q-chips');
+      if (!keys.length) { box.innerHTML = '<span class="text-muted" style="font-size:0.85rem">Send some logs first — matchers appear here.</span>'; return; }
+      box.innerHTML = keys.map(function (k) {
+        return '<button class="chip clickable' + (selected[k] ? ' selected' : '') + '" data-m="' + esc(k) + '" aria-pressed="' + !!selected[k] + '" aria-label="Toggle matcher ' + esc(k) + '">' + esc(k) + '</button>';
+      }).join('');
+      box.querySelectorAll('.chip').forEach(function (ch) {
+        ch.addEventListener('click', function () {
+          var m = ch.getAttribute('data-m');
+          if (selected[m]) delete selected[m]; else selected[m] = union[m];
+          renderQueryChips(); updateQString();
+        });
+      });
+      updateQString();
+    }
+    function updateQString() {
+      var sel = Object.keys(selected).sort();
+      var f = el('q-filter').value;
+      el('q-string').textContent = '{' + sel.join(', ') + '}' + (f ? ' |= "' + f + '"' : '');
+    }
+    el('q-filter').addEventListener('input', updateQString);
+
+    el('q-exec').addEventListener('click', function () {
+      var log = el('q-log'); log.innerHTML = '';
+      var stats = el('q-stats'); stats.classList.add('hidden');
+      var table = el('q-results'); table.classList.add('hidden');
+      table.querySelector('tbody').innerHTML = '';
+
+      var matchers = Object.keys(selected).map(function (k) { return selected[k]; });
+      var filter = el('q-filter').value;
+      var steps = [];
+      function add(html) { steps.push(html); }
+
+      if (!state.chunks.length) {
+        add('✗ No data in storage — send some logs first.');
+      } else if (!matchers.length) {
+        add('✗ Empty selector — real Loki rejects <code>{}</code>: at least one matcher is required.');
+      } else {
+        // simulate BoltDB query: one full scan per label, then intersection
+        var allEntries = state.compacted.length ? [state.compacted] : Object.keys(state.files).map(function (f) { return state.files[f]; });
+        var fileCount = allEntries.length;
+        add('→ Query Frontend: 1 sub-query (tiny time range, split_queries_by_interval not hit)');
+        add('→ Opening ' + fileCount + ' BoltDB file' + (fileCount > 1 ? 's' : '') + (state.compacted.length ? ' <span class="ok">(compacted ✓)</span>' : ' <span style="color:var(--warn)">(fragments — run Compact!)</span>'));
+
+        var sets = matchers.map(function (m) {
+          var refs = {};
+          state.chunks.forEach(function (c) { if (c.labels[m[0]] === m[1]) refs[c.id] = true; });
+          return refs;
+        });
+        matchers.forEach(function (m, i) {
+          add('→ B-tree scan ' + (i + 1) + ': <code>' + esc(m[0] + '="' + m[1] + '"') + '</code> → ' + Object.keys(sets[i]).length + ' chunk ref(s)');
+        });
+        var refIds = Object.keys(sets[0]).filter(function (id) {
+          return sets.every(function (s) { return s[id]; });
+        });
+        if (matchers.length > 1) add('→ In-memory intersection of ' + matchers.length + ' result sets → ' + refIds.length + ' chunk(s)');
+
+        var fetched = state.chunks.filter(function (c) { return refIds.indexOf(c.id) >= 0; });
+        add('→ Fetched ' + fetched.length + ' chunk(s) from object storage, decompressed (snappy)');
+
+        var scanned = 0, matches = [];
+        fetched.forEach(function (c) {
+          c.entries.forEach(function (e) {
+            scanned++;
+            if (!filter || e.line.indexOf(filter) >= 0) matches.push(e);
+          });
+        });
+        if (filter) add('→ Applied <code>|= "' + esc(filter) + '"</code>: scanned ' + scanned + ' lines');
+        add('<span class="ok">✓ Returned ' + matches.length + ' result(s) in time order</span>');
+
+        // stats + results rendered after the log animation
+        var statsHtml = [
+          ['B-tree scans', matchers.length, 'purple'],
+          ['Chunks fetched', fetched.length, 'orange'],
+          ['Lines scanned', scanned, 'blue'],
+          ['Matches', matches.length, 'green']
+        ].map(function (s) { return '<span class="chip ' + s[2] + '">' + s[0] + ': ' + s[1] + '</span>'; }).join('');
+        var rowsHtml = matches.map(function (e, i) {
+          var line = esc(e.line);
+          if (filter) line = line.split(esc(filter)).join('<span class="hl-match">' + esc(filter) + '</span>');
+          return '<tr><td>' + (i + 1) + '</td><td class="mono" style="white-space:nowrap">' + e.ts + '</td><td class="mono">' + line + '</td></tr>';
+        }).join('');
+        setTimeout(function () {
+          stats.innerHTML = statsHtml; stats.classList.remove('hidden');
+          if (matches.length) { table.querySelector('tbody').innerHTML = rowsHtml; table.classList.remove('hidden'); }
+        }, dur(steps.length * 380) + 60);
+      }
+
+      steps.forEach(function (s, i) {
+        var li = document.createElement('li');
+        li.innerHTML = s;
+        log.appendChild(li);
+        setTimeout(function () { li.classList.add('shown'); }, dur(i * 380) + 20);
+      });
+    });
+
+    // ---------- reset + init ----------
+    function init() {
+      state = freshState();
+      selected = {};
+      el('lab-logs').value = DEFAULT_LOGS;
+      el('lab-send-msg').textContent = '';
+      el('q-log').innerHTML = '';
+      el('q-stats').classList.add('hidden');
+      el('q-results').classList.add('hidden');
+      el('lab-arch-msg').innerHTML = 'Press <em>Send to Loki</em> and watch the log flow: Distributor → 3 Ingesters → chunk flush + index ship to object storage.';
+      renderLabels(); renderStorage(); renderQueryChips(); updateQString();
+    }
+    el('lab-reset').addEventListener('click', init);
+    init();
+  })();
+  </script>
+</body>
+</html>

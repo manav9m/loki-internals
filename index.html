@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Loki, Inside Out — A Visual Journey Through Grafana Loki's Internals</title>
+  <meta name="description" content="Learn Grafana Loki from zero to deep internals mastery through interactive visualizations — BoltDB, TSDB, LogQL, and the full Loki 3.x architecture.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="./styles.css">
+  <script src="https://cdn.jsdelivr.net/npm/d3@7/dist/d3.min.js"></script>
+  <style>
+    /* ---- Index-page-only styles ---- */
+    .hero {
+      position: relative;
+      min-height: 88vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      overflow: hidden;
+      border-bottom: 1px solid var(--border);
+    }
+    #particle-bg {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+    }
+    .hero-inner { position: relative; z-index: 1; padding: 2rem 1.25rem; max-width: 820px; }
+    .hero h1 {
+      font-size: clamp(2.6rem, 7vw, 4.5rem);
+      margin: 0.2em 0;
+      letter-spacing: -0.03em;
+    }
+    .hero h1 .accent { color: var(--accent-orange); }
+    .hero .sub {
+      font-size: clamp(1.05rem, 2.4vw, 1.3rem);
+      color: var(--text-secondary);
+      max-width: 56ch;
+      margin: 0 auto 2rem;
+    }
+    .hero-cta { display: flex; gap: 0.8rem; justify-content: center; flex-wrap: wrap; }
+    .scroll-hint {
+      position: absolute;
+      bottom: 1.4rem;
+      left: 50%;
+      transform: translateX(-50%);
+      color: var(--text-muted);
+      font-family: var(--font-mono);
+      font-size: 0.75rem;
+      letter-spacing: 0.15em;
+    }
+
+    .chapter-card {
+      display: flex;
+      flex-direction: column;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 1.3rem;
+      transition: border-color 0.2s ease, transform 0.2s ease;
+    }
+    .chapter-card:hover { border-color: var(--accent-orange); transform: translateY(-3px); }
+    .chapter-card .ch-top { display: flex; align-items: center; gap: 0.8rem; margin-bottom: 0.7rem; }
+    .chapter-card .ch-num {
+      font-family: var(--font-mono);
+      font-size: 0.75rem;
+      color: var(--accent-orange);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 0.15rem 0.6rem;
+      white-space: nowrap;
+    }
+    .chapter-card .ch-time { margin-left: auto; font-family: var(--font-mono); font-size: 0.72rem; color: var(--text-muted); }
+    .chapter-card h3 { margin: 0 0 0.4rem; font-size: 1.1rem; }
+    .chapter-card p { font-size: 0.88rem; color: var(--text-secondary); margin: 0 0 1rem; flex: 1; }
+    .chapter-card .ch-icon { width: 38px; height: 38px; flex: none; }
+    .chapter-card .ch-start {
+      font-family: var(--font-display);
+      font-weight: 600;
+      font-size: 0.88rem;
+      color: var(--accent-orange);
+      align-self: flex-start;
+      min-height: 44px;
+      display: inline-flex;
+      align-items: center;
+    }
+    .chapter-card .ch-start:hover { text-decoration: none; }
+
+    .outcome-list { list-style: none; padding: 0; max-width: 760px; }
+    .outcome-list li {
+      display: flex;
+      gap: 0.9rem;
+      align-items: flex-start;
+      padding: 0.8rem 0;
+      border-bottom: 1px solid var(--border);
+      color: var(--text-primary);
+    }
+    .outcome-list li:last-child { border-bottom: none; }
+    .outcome-list .tick {
+      flex: none;
+      color: var(--accent-green);
+      font-family: var(--font-mono);
+      margin-top: 0.1rem;
+    }
+  </style>
+</head>
+<body data-chapter="0">
+  <div id="site-nav"></div>
+
+  <!-- ============ HERO ============ -->
+  <section class="hero" aria-label="Introduction">
+    <svg id="particle-bg" role="img" aria-label="Decorative animated background of drifting dots, each representing a log line"></svg>
+    <div class="hero-inner">
+      <p class="chapter-kicker">A free interactive course &middot; no installs, no server, runs in your browser</p>
+      <h1>Loki, <span class="accent">Inside Out</span></h1>
+      <p class="sub"><em>A visual journey through Grafana Loki's internals — from how logs are stored to why everything changed in version&nbsp;3.</em></p>
+      <div class="hero-cta">
+        <a class="btn btn-primary" href="./ch1-what-is-loki.html">Start Chapter 1 &rarr;</a>
+        <a class="btn btn-ghost" href="#chapter-map">Browse the chapter map</a>
+      </div>
+    </div>
+    <span class="scroll-hint" aria-hidden="true">SCROLL ▾</span>
+  </section>
+
+  <main class="container">
+
+    <!-- ============ CHAPTER MAP ============ -->
+    <section class="section" id="chapter-map">
+      <h2 class="reveal">The Chapter Map</h2>
+      <p class="lead reveal">Ten chapters, in strict order. Each one builds on the last — from "what even is Loki?" to reading its index formats like a maintainer.</p>
+      <div class="card-grid" id="chapter-grid"><!-- cards injected by script below --></div>
+    </section>
+
+    <!-- ============ OUTCOMES ============ -->
+    <section class="section">
+      <h2 class="reveal">What you'll understand by the end</h2>
+      <ul class="outcome-list reveal">
+        <li><span class="tick">✓</span><span>Why Loki doesn't full-text-index your logs — and why that single bet shapes every other design decision.</span></li>
+        <li><span class="tick">✓</span><span>How a log line travels from your application's stdout, through the Distributor and Ingesters, into compressed chunks in S3 — and back out in a query response.</span></li>
+        <li><span class="tick">✓</span><span>Why Grafana replaced the BoltDB Shipper index with TSDB — the five concrete problems, and how posting lists solve them.</span></li>
+        <li><span class="tick">✓</span><span>How LogQL queries are executed — stream selection, line filters, parsers, and metric aggregations, step by step.</span></li>
+        <li><span class="tick">✓</span><span>What changes between Loki's deployment modes — monolith, simple scalable, and full microservices — and when to choose each.</span></li>
+      </ul>
+    </section>
+
+  </main>
+
+  <div id="site-footer"></div>
+
+  <script src="./nav.js"></script>
+  <script>
+  // ============================================================
+  // CHAPTER 0 — Landing / Table of Contents
+  // ============================================================
+  (function () {
+    'use strict';
+    var S = window.LokiShared;
+
+    // --- Section A: Chapter map grid ---
+    // Descriptions: one sentence on what the learner will UNDERSTAND after each chapter.
+    var DESCRIPTIONS = {
+      1: "What problem Loki solves, why it indexes labels instead of log content, and what a 'stream' actually is.",
+      2: "The complete journey of one log line — app → agent → Distributor → Ingester → object storage → query result.",
+      3: "Every component of the Loki 2.x BoltDB-era architecture: the write path, the read path, and why each piece exists.",
+      4: "How BoltDB Shipper works internally — the sync loop, fragmentation, compaction — plus the binary chunk format, byte by byte.",
+      5: "The five concrete problems with the BoltDB index that forced the move to TSDB, each one animated.",
+      6: "How TSDB's inverted index works from first principles: symbols, series records, and sorted posting lists.",
+      7: "What changed in Loki 3.x, what stayed the same, and how Dynamic Query Sharding uses index metadata to size queries.",
+      8: "Structured Metadata, native OTLP ingestion, and Bloom filters — and the schema evolution (v11→v13) underneath them.",
+      9: "How to write LogQL from scratch — selectors, filters, parsers, metric queries — with a live in-browser playground.",
+      10: "The three deployment modes, which components run in each, and how to choose for your scale."
+    };
+
+    // Tiny inline SVG icons per chapter (decorative; aria-hidden).
+    var C = S.COLORS;
+    function icon(n) {
+      var s = 'width="38" height="38" viewBox="0 0 38 38" aria-hidden="true" class="ch-icon"';
+      switch (n) {
+        case 1:  return '<svg ' + s + '><circle cx="19" cy="19" r="13" fill="none" stroke="' + C.orange + '" stroke-width="2"/><circle cx="19" cy="19" r="5" fill="' + C.orange + '"/></svg>';
+        case 2:  return '<svg ' + s + '><path d="M4 19 H34" stroke="' + C.blue + '" stroke-width="2"/><circle cx="8" cy="19" r="3.5" fill="' + C.orange + '"/><circle cx="19" cy="19" r="3.5" fill="' + C.textMuted + '"/><circle cx="30" cy="19" r="3.5" fill="' + C.textMuted + '"/></svg>';
+        case 3:  return '<svg ' + s + '><path d="' + S.hexPath(19, 19, 12) + '" fill="none" stroke="' + C.purple + '" stroke-width="2"/><path d="' + S.hexPath(19, 19, 5) + '" fill="' + C.purple + '"/></svg>';
+        case 4:  return '<svg ' + s + '><rect x="7" y="6" width="24" height="7" rx="2" fill="none" stroke="' + C.purple + '" stroke-width="2"/><rect x="7" y="16" width="24" height="7" rx="2" fill="none" stroke="' + C.purple + '" stroke-width="2"/><rect x="7" y="26" width="24" height="7" rx="2" fill="' + C.purple + '"/></svg>';
+        case 5:  return '<svg ' + s + '><path d="M19 6 L33 30 H5 Z" fill="none" stroke="' + C.warn + '" stroke-width="2"/><rect x="17.6" y="14" width="2.8" height="9" fill="' + C.warn + '"/><rect x="17.6" y="25.5" width="2.8" height="2.8" fill="' + C.warn + '"/></svg>';
+        case 6:  return '<svg ' + s + '><rect x="6" y="8" width="9" height="4" fill="' + C.green + '"/><rect x="6" y="17" width="9" height="4" fill="' + C.green + '"/><rect x="6" y="26" width="9" height="4" fill="' + C.green + '"/><path d="M17 10 H32 M17 19 H28 M17 28 H30" stroke="' + C.textMuted + '" stroke-width="2"/></svg>';
+        case 7:  return '<svg ' + s + '><path d="' + S.hexPath(19, 19, 12) + '" fill="none" stroke="' + C.green + '" stroke-width="2"/><path d="' + S.hexPath(19, 19, 5) + '" fill="' + C.green + '"/></svg>';
+        case 8:  return '<svg ' + s + '><rect x="6" y="6" width="26" height="7" rx="2" fill="' + C.purple + '" opacity="0.85"/><rect x="6" y="15.5" width="26" height="7" rx="2" fill="' + C.blue + '" opacity="0.85"/><rect x="6" y="25" width="26" height="7" rx="2" fill="' + C.orange + '" opacity="0.85"/></svg>';
+        case 9:  return '<svg ' + s + '><path d="M6 12 L13 19 L6 26" fill="none" stroke="' + C.blue + '" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M17 26 H32" stroke="' + C.blue + '" stroke-width="2.5" stroke-linecap="round"/></svg>';
+        case 10: return '<svg ' + s + '><path d="' + S.hexPath(11, 12, 6) + '" fill="' + C.green + '"/><path d="' + S.hexPath(27, 12, 6) + '" fill="' + C.blue + '"/><path d="' + S.hexPath(19, 27, 6) + '" fill="' + C.orange + '"/></svg>';
+        default: return '';
+      }
+    }
+
+    var grid = document.getElementById('chapter-grid');
+    var html = '';
+    S.CHAPTERS.forEach(function (ch) {
+      if (ch.num === 0) return;
+      html +=
+        '<article class="chapter-card reveal">' +
+        '  <div class="ch-top">' + icon(ch.num) +
+        '    <span class="ch-num">CH ' + ch.num + '</span>' +
+        '    <span class="ch-time">' + ch.time + '</span>' +
+        '  </div>' +
+        '  <h3>' + ch.title + '</h3>' +
+        '  <p>' + DESCRIPTIONS[ch.num] + '</p>' +
+        '  <a class="ch-start" href="./' + ch.file + '" aria-label="Start Chapter ' + ch.num + ': ' + ch.title + '">Start &rarr;</a>' +
+        '</article>';
+    });
+    grid.innerHTML = html;
+    // Re-run reveal observer for injected cards
+    S.onVisible('.chapter-card.reveal', { enter: function (el) { el.classList.add('visible'); }, once: true, threshold: 0.1 });
+
+    // --- Section B: Particle background (D3) ---
+    // Sparse drifting dots — each dot is a "log line".
+    // Mobile cap: 80 particles (<768px); desktop cap: 200.
+    // Paused when hero scrolls out of view AND when tab is hidden.
+    var svg = d3.select('#particle-bg');
+    var hero = document.querySelector('.hero');
+    var W = hero.clientWidth, H = hero.clientHeight;
+    var COUNT = S.isMobile() ? 80 : 200;
+    var palette = [C.orange, C.blue, C.purple, C.green, C.textMuted, C.textSecondary];
+
+    var particles = d3.range(COUNT).map(function (i) {
+      return {
+        x: Math.random() * W,
+        y: Math.random() * H,
+        r: 0.8 + Math.random() * 1.8,
+        vx: (Math.random() - 0.5) * 0.18,
+        vy: (Math.random() - 0.5) * 0.12,
+        c: palette[i % palette.length],
+        o: 0.25 + Math.random() * 0.5
+      };
+    });
+
+    var nodes = svg.selectAll('circle').data(particles).enter().append('circle')
+      .attr('r', function (d) { return d.r; })
+      .attr('fill', function (d) { return d.c; })
+      .attr('opacity', function (d) { return d.o; })
+      .attr('cx', function (d) { return d.x; })
+      .attr('cy', function (d) { return d.y; });
+
+    var loop = S.rafLoop(function (dt) {
+      var k = dt / 16.7;
+      particles.forEach(function (p) {
+        p.x += p.vx * k; p.y += p.vy * k;
+        if (p.x < -4) p.x = W + 4; if (p.x > W + 4) p.x = -4;
+        if (p.y < -4) p.y = H + 4; if (p.y > H + 4) p.y = -4;
+      });
+      nodes.attr('cx', function (d) { return d.x; }).attr('cy', function (d) { return d.y; });
+    });
+
+    if (!S.reducedMotion()) {
+      // IntersectionObserver gate: animate only while the hero is in view.
+      S.onVisible(hero, {
+        enter: function () { loop.start(); },
+        exit: function () { loop.stop(); }
+      });
+    }
+
+    window.addEventListener('resize', function () {
+      W = hero.clientWidth; H = hero.clientHeight;
+    });
+  })();
+  </script>
+</body>
+</html>

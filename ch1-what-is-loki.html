@@ -1,0 +1,840 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Ch 1: What is Loki? — Loki, Inside Out</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="./styles.css">
+  <!-- CDN libs used by THIS chapter only: D3 (stream + split diagrams), Chart.js (storage cost bars), Popper+Tippy (tooltips) -->
+  <script src="https://cdn.jsdelivr.net/npm/d3@7/dist/d3.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4/dist/chart.umd.min.js"></script>
+  <script src="https://unpkg.com/@popperjs/core@2/dist/umd/popper.min.js"></script>
+  <script src="https://unpkg.com/tippy.js@6/dist/tippy-bundle.umd.min.js"></script>
+  <style>
+    /* ---------- chapter-specific styles only ---------- */
+
+    /* Concept 1: terminal vs Grafana-style panel */
+    .race-panel {
+      display: flex;
+      flex-direction: column;
+      min-height: 340px;
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      overflow: hidden;
+      background: #0a0d12;
+    }
+    .race-title {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      padding: 0.5rem 0.9rem;
+      background: var(--surface-raised);
+      border-bottom: 1px solid var(--border);
+      font-family: var(--font-mono);
+      font-size: 0.75rem;
+      color: var(--text-secondary);
+    }
+    .race-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--text-muted); }
+    .race-dot.r { background: var(--error); }
+    .race-dot.y { background: var(--warn); }
+    .race-dot.g { background: var(--accent-green); }
+    .term-body {
+      padding: 0.9rem 1rem;
+      font-family: var(--font-mono);
+      font-size: 0.76rem;
+      line-height: 1.7;
+      flex: 1;
+    }
+    .term-line { white-space: pre-wrap; word-break: break-word; }
+    .t-cmd { color: var(--text-primary); }
+    .t-out { color: var(--text-secondary); }
+    .t-dim { color: var(--text-muted); font-style: italic; }
+    .t-err { color: var(--error); }
+    .term-line.typing::after {
+      content: '▍';
+      color: var(--accent-orange);
+      animation: ch1-blink 0.9s steps(1) infinite;
+    }
+    @keyframes ch1-blink { 50% { opacity: 0; } }
+
+    .gpanel { background: var(--surface); }
+    .gq-bar {
+      display: flex;
+      align-items: center;
+      gap: 0.6rem;
+      margin: 0.9rem 1rem 0.6rem;
+      padding: 0.55rem 0.8rem;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      font-family: var(--font-mono);
+      font-size: 0.78rem;
+      min-height: 44px;
+    }
+    .gq-logo {
+      font-family: var(--font-display);
+      font-weight: 600;
+      font-size: 0.68rem;
+      letter-spacing: 0.08em;
+      color: var(--accent-blue);
+      flex-shrink: 0;
+    }
+    .gq-query { background: none; border: none; padding: 0; color: var(--accent-orange); word-break: break-all; }
+    .gq-results { padding: 0 1rem; flex: 1; }
+    .gq-row {
+      font-family: var(--font-mono);
+      font-size: 0.74rem;
+      color: var(--text-secondary);
+      padding: 0.32rem 0;
+      border-bottom: 1px solid var(--border);
+      line-height: 1.5;
+    }
+    .gq-row mark { background: none; color: var(--accent-orange); font-weight: 600; }
+    .gq-time { color: var(--text-muted); margin-right: 0.6rem; }
+    .gq-chip {
+      display: inline-block;
+      font-size: 0.68rem;
+      border: 1px solid var(--accent-blue);
+      color: var(--accent-blue);
+      border-radius: 999px;
+      padding: 0 0.5rem;
+      margin-right: 0.6rem;
+    }
+    .gq-foot { padding: 0.6rem 1rem 0.9rem; }
+    .gq-foot div {
+      font-family: var(--font-mono);
+      font-size: 0.74rem;
+      color: var(--accent-green);
+    }
+
+    /* Concept 2: approach cards + query-speed meters */
+    .approach-card h3 { margin-top: 0.2rem; }
+    .approach-icon { font-size: 1.5rem; line-height: 1; }
+    .meter-label {
+      display: flex;
+      justify-content: space-between;
+      gap: 0.5rem;
+      font-family: var(--font-mono);
+      font-size: 0.72rem;
+      color: var(--text-secondary);
+      margin: 0.7rem 0 0.25rem;
+    }
+    .meter {
+      height: 8px;
+      background: var(--surface-raised);
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      overflow: hidden;
+    }
+    .meter-fill {
+      height: 100%;
+      width: 0;
+      border-radius: 4px;
+      background: var(--accent-blue);
+      transition: width 1.1s ease;
+    }
+    .chart-wrap { position: relative; height: 320px; }
+    @media (max-width: 767px) { .chart-wrap { height: 260px; } }
+
+    /* Concept 3 + 4: SVG bits */
+    .stream-svg-wrap svg, .split-svg-wrap svg { min-width: 700px; }
+    .log-row-rect { fill: var(--surface-raised); stroke: var(--border); }
+    .stream-box-rect { rx: 8; }
+    .stream-box { cursor: pointer; outline: none; }
+    .stream-box:focus .stream-box-rect { stroke-width: 3; }
+    .glow-orange { filter: drop-shadow(0 0 7px rgba(249, 115, 22, 0.65)); }
+    .split-card-rect { fill: var(--surface-raised); stroke: var(--border); stroke-width: 1.5; }
+  </style>
+</head>
+<body data-chapter="1">
+  <div id="site-nav"></div>
+  <main class="container">
+    <div class="page-nav" data-page-nav></div>
+
+    <header class="chapter-header">
+      <p class="chapter-kicker">Chapter 1 of 10</p>
+      <h1>What is Loki?</h1>
+      <p class="lead">Grafana Loki is a log aggregation system built on one radical bet: <em>don't index the logs — index a few labels about the logs.</em> This chapter shows you the problem Loki solves, how its storage bet differs from Elasticsearch, and the two ideas everything else in this site is built on: <strong>streams</strong> and the <strong>label/content split</strong>.</p>
+      <div>
+        <span class="chip blue">you'll learn: the problem</span>
+        <span class="chip blue">3 storage approaches</span>
+        <span class="chip blue">what a stream is</span>
+        <span class="chip blue">labels vs content</span>
+      </div>
+    </header>
+
+    <!-- ===================== Concept 1: The Problem ===================== -->
+    <section class="section reveal" id="sec-problem">
+      <h2>1. The problem: it's 3 a.m. and something is timing out</h2>
+      <p>Before centralized logging, debugging a distributed system meant <code>ssh</code>-ing into servers one at a time and running <code>grep</code> over giant files — hoping the file you need hasn't rotated away. With Loki, every log from every service lands in one queryable place. Watch both engineers chase the same bug:</p>
+
+      <div class="viz" id="race-viz">
+        <div class="grid-2">
+          <div class="race-panel" role="img" aria-label="Animated terminal showing an engineer ssh-ing into a server and running slow grep commands over log files, hitting a rotated log file error, and facing more servers to check.">
+            <div class="race-title"><span class="race-dot r"></span><span class="race-dot y"></span><span class="race-dot g"></span> before loki — ssh + grep, one box at a time</div>
+            <div class="term-body" id="term-l"></div>
+          </div>
+          <div class="race-panel gpanel" role="img" aria-label="Animated Grafana-style query box where a single LogQL query instantly returns matching timeout log lines from all servers at once.">
+            <div class="race-title"><span class="race-dot r"></span><span class="race-dot y"></span><span class="race-dot g"></span> with loki — one query, every service</div>
+            <div class="gq-bar"><span class="gq-logo">LOGQL ▸</span><code class="gq-query" id="gq-query"></code></div>
+            <div class="gq-results" id="gq-results"></div>
+            <div class="gq-foot" id="gq-foot"></div>
+          </div>
+        </div>
+        <div class="viz-controls">
+          <button class="btn" id="race-replay" aria-label="Replay the grep versus Loki animation">↻ Replay the race</button>
+        </div>
+        <p class="viz-caption">Left: one server, one file, sequential scan — and the rotated file is already gone. Right: one LogQL query across <em>all</em> servers and services, answered in under a second. Same bug, same logs.</p>
+      </div>
+
+      <div class="callout insight">
+        <div class="callout-title">Why this matters</div>
+        Loki's job is the right panel: <strong>all logs from all services in one place, queryable in seconds</strong> — without paying for a giant full-text index. <em>How</em> it avoids that cost is the rest of this chapter.
+      </div>
+    </section>
+
+    <!-- ===================== Concept 2: Three Approaches ===================== -->
+    <section class="section reveal" id="sec-approaches">
+      <h2>2. Three ways to store logs</h2>
+      <p>There are three broad approaches to log storage. They differ in <strong>one decision</strong>: how much of the log do you index?</p>
+
+      <div class="grid-3">
+        <div class="card approach-card">
+          <div class="approach-icon" aria-hidden="true">📄</div>
+          <h3>A — Plain files + grep</h3>
+          <p class="text-secondary" style="font-size:0.92rem">Logs are written to files on local disk; you <code>tail</code> and <code>grep</code> them. Storage is nearly free, but there's <strong>no central aggregation and no distributed search</strong> — every query scans every byte on one machine.</p>
+          <div class="meter-label"><span>query speed</span><span>SLOW — scans every byte</span></div>
+          <div class="meter" role="img" aria-label="Query speed meter for plain files and grep: slow"><div class="meter-fill" data-fill="16"></div></div>
+          <div class="meter-label"><span>index stored</span><span>NONE</span></div>
+          <div class="meter" role="img" aria-label="Index size meter for plain files: no index at all"><div class="meter-fill" data-fill="0" style="background:var(--text-muted)"></div></div>
+        </div>
+
+        <div class="card approach-card">
+          <div class="approach-icon" aria-hidden="true">🔍</div>
+          <h3>B — Elasticsearch</h3>
+          <p class="text-secondary" style="font-size:0.92rem">Every log line is tokenized and <strong>every word goes into an inverted index</strong>. Full-text search is instant — but the index alone can be <strong>2–5× the size of the raw logs</strong>, and it must be built at write time, for every line, forever.</p>
+          <div class="meter-label"><span>query speed</span><span>VERY FAST — full-text index</span></div>
+          <div class="meter" role="img" aria-label="Query speed meter for Elasticsearch: very fast"><div class="meter-fill" data-fill="96"></div></div>
+          <div class="meter-label"><span>index stored</span><span>HUGE — 2–5× raw size</span></div>
+          <div class="meter" role="img" aria-label="Index size meter for Elasticsearch: huge, two to five times the raw log size"><div class="meter-fill" data-fill="92" style="background:var(--error)"></div></div>
+        </div>
+
+        <div class="card approach-card">
+          <div class="approach-icon" aria-hidden="true">🌀</div>
+          <h3>C — Loki</h3>
+          <p class="text-secondary" style="font-size:0.92rem">Only <strong>labels</strong> are indexed — a handful of <code>key=value</code> pairs per stream. The raw content is <strong>compressed (~10× smaller) and never indexed</strong>. Label lookups are instant; content search is a sequential scan, but only inside the chunks the labels matched.</p>
+          <div class="meter-label"><span>query speed (by label)</span><span>FAST — tiny index lookup</span></div>
+          <div class="meter" role="img" aria-label="Query speed meter for Loki label queries: fast"><div class="meter-fill" data-fill="88"></div></div>
+          <div class="meter-label"><span>query speed (content)</span><span>LINEAR — scan matched chunks</span></div>
+          <div class="meter" role="img" aria-label="Query speed meter for Loki content search: linear scan within matching chunks"><div class="meter-fill" data-fill="55" style="background:var(--accent-orange)"></div></div>
+          <div class="meter-label"><span>index stored</span><span>TINY — labels only</span></div>
+          <div class="meter" role="img" aria-label="Index size meter for Loki: tiny, labels only"><div class="meter-fill" data-fill="4" style="background:var(--accent-green)"></div></div>
+        </div>
+      </div>
+
+      <div class="viz" id="cost-viz">
+        <h3 class="mt-0">What 1 GB of raw logs actually costs on disk</h3>
+        <div class="chart-wrap" id="cost-chart-wrap">
+          <canvas id="cost-chart" role="img" aria-label="Bar chart comparing storage footprint per 1 gigabyte of raw logs. Plain files store 1 gigabyte with no index. Elasticsearch stores 1 gigabyte of data plus roughly 3 gigabytes of inverted index. Loki stores about 0.1 gigabytes of compressed chunks plus an index so small it is barely visible."></canvas>
+        </div>
+        <p class="viz-caption">Loki's blue index bar isn't missing — at roughly 0.005 GB it's just too small to see. That is the entire point. Elasticsearch's inverted index is shown at 3× raw size (typical range: 2–5×); Loki's chunks compress raw logs roughly 10×.</p>
+        <span class="badge-source">Source: grafana.com/docs/loki/latest/get-started/labels/</span>
+      </div>
+
+      <div class="callout insight">
+        <div class="callout-title">Loki's bet</div>
+        "Loki bets that you'll identify the right stream with labels, then look at the content. This is almost always how engineers actually debug." You rarely search <em>all</em> logs for a word — you search <em>the checkout service in prod, last hour</em> for a word. Labels get you there instantly; the scan that follows touches only a sliver of data.
+      </div>
+    </section>
+
+    <!-- ===================== Concept 3: Streams ===================== -->
+    <section class="section reveal" id="sec-streams">
+      <h2>3. What is a stream?</h2>
+      <p>Loki attaches <strong>labels</strong> — like <code>app=nginx</code>, <code>env=prod</code>, <code>host=web-01</code> — to every log line. A <strong>stream</strong> is the set of all log lines that share one exact combination of labels. Below are 8 log lines from 3 services arriving in time order. Group them and watch the streams emerge — note that <code>app=api</code> in <code>prod</code> and <code>app=api</code> in <code>dev</code> are <em>different streams</em>, because any label difference means a different stream.</p>
+
+      <div class="viz" id="stream-viz">
+        <div class="viz-controls">
+          <button class="btn btn-primary" id="stream-toggle" aria-pressed="false" aria-label="Group the log lines into streams by their label combinations">Group into streams</button>
+          <span class="text-muted" style="font-size:0.8rem">the small dot on each line shows which stream it belongs to</span>
+        </div>
+        <div class="stream-svg-wrap">
+          <svg id="stream-svg" viewBox="0 0 860 340" role="img" aria-label="Interactive diagram of 8 log lines from nginx, api, and db services, each tagged with app, env, and host labels. When grouped, the lines reorganize into 4 colored stream boxes, one per unique label combination."></svg>
+        </div>
+        <div class="explain-panel" id="stream-explain" aria-live="polite">
+          <span class="text-secondary">Group the lines, then click (or tab to) any stream box to inspect it — line count, labels, and approximate storage size.</span>
+        </div>
+        <p class="viz-caption">3 services, 8 lines → <strong>4 streams</strong>, because <code>app=api</code> runs in two environments. Every unique label combination is its own stream.</p>
+      </div>
+
+      <div class="callout insight">
+        <div class="callout-title">Key insight</div>
+        <strong>A stream = a unique combination of labels.</strong> All logs in one stream are stored together in the same compressed chunk. This is also why label choice matters so much later: every new label value mints a brand-new stream — and a brand-new set of chunks.
+        <div><span class="badge-source">Source: grafana.com/docs/loki/latest/get-started/labels/</span></div>
+      </div>
+    </section>
+
+    <!-- ===================== Concept 4: Labels vs Content ===================== -->
+    <section class="section reveal" id="sec-split">
+      <h2>4. The split: labels vs log content</h2>
+      <p>Here is the fundamental move Loki makes with every single log entry. The entry arrives as labels + raw text. Loki splits it: the <strong>labels go into a tiny index</strong>; the <strong>raw text is compressed into a chunk</strong> and never indexed. Click the boxes for details.</p>
+
+      <div class="viz" id="split-viz">
+        <div class="viz-controls">
+          <button class="btn btn-primary" id="split-toggle" aria-pressed="false" aria-label="Split the log entry into its indexed labels and its compressed content">Split the log entry</button>
+        </div>
+        <div class="split-svg-wrap">
+          <svg id="split-svg" viewBox="0 0 860 300" role="img" aria-label="Animated dissection of one log entry. The entry splits in two: its labels, app equals myapp and env equals prod, fly left into a glowing orange INDEX box; the raw log text flies right into a muted CHUNK box where it is compressed about 10 times smaller."></svg>
+        </div>
+        <p class="viz-caption">Notice that <code>level=error</code> sits <em>inside the content</em>, on the right. Loki does not parse or index it at ingest — if you filter on it, Loki scans the matched chunks for it. Only what's in <code>{ }</code> on the left is indexed.</p>
+        <span class="badge-source">Source: grafana.com/docs/loki/latest/get-started/architecture/</span>
+      </div>
+
+      <div class="callout insight">
+        <div class="callout-title">The fundamental design principle</div>
+        <strong>This split is the fundamental design principle behind Loki. Everything else follows from it</strong> — the tiny index, the cheap object storage, the stream-per-label-set model, and (in later chapters) why the index engine itself was eventually replaced.
+      </div>
+
+      <div class="callout">
+        <div class="callout-title">Where you're headed</div>
+        You now know <em>what</em> Loki stores: a tiny label index + compressed chunks of raw content, organized into streams. Chapter 2 follows a single log line through that machinery — from your app, through Loki's components, all the way to object storage.
+      </div>
+    </section>
+
+    <div class="page-nav" data-page-nav></div>
+  </main>
+  <div id="site-footer"></div>
+  <script src="./nav.js"></script>
+  <script>
+  // ============================================================
+  // CHAPTER 1 — What is Loki?
+  // ============================================================
+  (function () {
+    'use strict';
+    var S = window.LokiShared;
+    var C = S.COLORS;
+    var REDUCED = S.reducedMotion();
+
+    // --- Section A: The Problem Loki Solves (grep vs Loki race) ---
+    // Narrative animation: two timelines played by one rAF-driven player each.
+    // Gated by IntersectionObserver; paused off-screen; skipped to final state
+    // when prefers-reduced-motion is set.
+    var SECTION_A = (function () {
+      // Timeline event: {at(ms), dur(typing ms), host(append selector) | into
+      // (type-into selector), cls, text | html}
+      var EVENTS = [
+        // LEFT — ssh + grep grind (slow on purpose)
+        { at: 200,  dur: 700,  host: '#term-l', cls: 't-cmd', text: '$ ssh deploy@web-01' },
+        { at: 1100,            host: '#term-l', cls: 't-out', text: 'Last login: Mon Jan 12 04:11:09 from 10.2.0.4' },
+        { at: 1500, dur: 1300, host: '#term-l', cls: 't-cmd', text: '$ grep "timeout" /var/log/app/app.log' },
+        { at: 3000,            host: '#term-l', cls: 't-dim', text: '…scanning 4.2 GB, one core, no index…' },
+        { at: 4900,            host: '#term-l', cls: 't-out', text: '2024-01-15T10:21:07Z upstream timeout while connecting' },
+        { at: 5700,            host: '#term-l', cls: 't-out', text: '2024-01-15T10:24:48Z request timeout id=9f3c' },
+        { at: 6300, dur: 1200, host: '#term-l', cls: 't-cmd', text: '$ grep "timeout" /var/log/app/app.log.1' },
+        { at: 7700,            host: '#term-l', cls: 't-err', text: 'grep: /var/log/app/app.log.1: No such file or directory' },
+        { at: 8300,            host: '#term-l', cls: 't-dim', text: "# rotated overnight — yesterday's evidence is gone" },
+        { at: 9100,            host: '#term-l', cls: 't-dim', text: '# now repeat all of this on web-02, web-03, api-01…' },
+        // RIGHT — one LogQL query, instant answer
+        { at: 400,  dur: 900,  into: '#gq-query', text: '{app="checkout", env="prod"} |= "timeout"' },
+        { at: 1500, host: '#gq-results', cls: 'gq-row', html: '<span class="gq-time">10:21:07</span><span class="gq-chip">web-01</span>upstream <mark>timeout</mark> while connecting' },
+        { at: 1600, host: '#gq-results', cls: 'gq-row', html: '<span class="gq-time">10:21:09</span><span class="gq-chip">web-02</span>upstream <mark>timeout</mark> while connecting' },
+        { at: 1700, host: '#gq-results', cls: 'gq-row', html: '<span class="gq-time">10:22:40</span><span class="gq-chip">api-01</span>payment gateway <mark>timeout</mark> after 5000ms' },
+        { at: 1800, host: '#gq-results', cls: 'gq-row', html: '<span class="gq-time">10:24:48</span><span class="gq-chip">web-01</span>request <mark>timeout</mark> id=9f3c' },
+        { at: 1900, host: '#gq-results', cls: 'gq-row', html: '<span class="gq-time">10:25:13</span><span class="gq-chip">api-01</span>retrying after <mark>timeout</mark> attempt=2' },
+        { at: 2300, host: '#gq-foot',    cls: '',       text: '✓ 847 matching lines · 3 streams · 0.6 s — every host, one query' }
+      ];
+      var TOTAL = 10000; // ms — full left-panel grind; right panel done by ~2.3s
+
+      var elapsed = 0, finished = false;
+
+      function render() {
+        EVENTS.forEach(function (ev) {
+          if (elapsed < ev.at) return;
+          var el;
+          if (ev.into) {
+            el = document.querySelector(ev.into);
+          } else {
+            if (!ev._el) {
+              ev._el = document.createElement('div');
+              ev._el.className = 'term-line ' + (ev.cls || '');
+              if (ev.html) ev._el.innerHTML = ev.html;
+              document.querySelector(ev.host).appendChild(ev._el);
+            }
+            el = ev._el;
+            if (ev.html) return; // html rows appear whole, no typing
+          }
+          var p = ev.dur ? Math.min(1, (elapsed - ev.at) / ev.dur) : 1;
+          var txt = ev.text.slice(0, Math.ceil(ev.text.length * p));
+          if (el.textContent !== txt) el.textContent = txt;
+          el.classList.toggle('typing', p < 1);
+        });
+      }
+
+      var loop = S.rafLoop(function (dt) {
+        elapsed += dt;
+        render();
+        if (elapsed >= TOTAL) { loop.stop(); finished = true; }
+      });
+
+      function reset() {
+        loop.stop();
+        elapsed = 0; finished = false;
+        EVENTS.forEach(function (ev) {
+          if (ev._el) { ev._el.remove(); ev._el = null; }
+          if (ev.into) document.querySelector(ev.into).textContent = '';
+        });
+      }
+      function finish() { elapsed = TOTAL + 1; render(); loop.stop(); finished = true; }
+
+      document.getElementById('race-replay').addEventListener('click', function () {
+        reset();
+        if (REDUCED) { finish(); } else { loop.start(); }
+      });
+
+      // Animation gate: start in view, pause out of view, static if reduced motion.
+      S.onVisible('#race-viz', {
+        enter: function () {
+          if (REDUCED) { if (!finished) finish(); return; }
+          if (!finished) loop.start();
+        },
+        exit: function () { loop.stop(); }
+      });
+
+      return { reset: reset };
+    })();
+
+    // --- Section B: Three Approaches to Log Storage (Chart.js + meters) ---
+    // Source: https://grafana.com/docs/loki/latest/get-started/labels/
+    // (only labels are indexed; log content is stored compressed, unindexed)
+    var SECTION_B = (function () {
+      var ES_INDEX_RATIO = 3.0;    // inverted index is commonly 2–5x raw log size; midpoint shown
+      var LOKI_COMPRESSION = 10;   // chunks compress raw logs roughly 10x (gzip/snappy class)
+      var LOKI_INDEX_RATIO = 0.005;// label index is a tiny fraction of the data
+      // Source: https://grafana.com/docs/loki/latest/get-started/labels/
+
+      var chart = null;
+      function buildChart() {
+        if (chart) return;
+        var ctx = document.getElementById('cost-chart').getContext('2d');
+        chart = new Chart(ctx, {
+          type: 'bar',
+          data: {
+            labels: ['Plain files + grep', 'Elasticsearch', 'Loki'],
+            datasets: [
+              {
+                label: 'Log data stored (GB)',
+                data: [1.0, 1.0, 1.0 / LOKI_COMPRESSION],
+                backgroundColor: C.textSecondary,
+                borderRadius: 4
+              },
+              {
+                label: 'Index stored (GB)',
+                data: [0, ES_INDEX_RATIO, LOKI_INDEX_RATIO],
+                backgroundColor: C.blue,
+                borderRadius: 4
+              }
+            ]
+          },
+          options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            // Spec rule: no chart animation on mobile (and none under reduced motion)
+            animation: { duration: (S.isMobile() || REDUCED) ? 0 : 800 },
+            plugins: {
+              legend: { labels: { color: C.textPrimary, font: { family: "'Inter', sans-serif" } } },
+              tooltip: {
+                callbacks: {
+                  afterLabel: function (item) {
+                    if (item.datasetIndex === 1 && item.dataIndex === 2) return 'labels only — about 5 MB';
+                    if (item.datasetIndex === 1 && item.dataIndex === 1) return 'every word of every line, inverted-indexed';
+                    if (item.datasetIndex === 0 && item.dataIndex === 2) return 'compressed chunks, ~10x smaller than raw';
+                    return '';
+                  }
+                }
+              }
+            },
+            scales: {
+              x: { ticks: { color: C.textSecondary }, grid: { color: C.border } },
+              y: {
+                beginAtZero: true,
+                title: { display: true, text: 'GB on disk per 1 GB of raw logs', color: C.textSecondary },
+                ticks: { color: C.textSecondary },
+                grid: { color: C.border }
+              }
+            }
+          }
+        });
+      }
+
+      // Lazy-init chart only when scrolled into view (mobile perf rule)
+      S.onVisible('#cost-chart-wrap', { once: true, enter: buildChart });
+
+      // Query-speed meters: fill on first visibility (CSS transition does the motion;
+      // the reduced-motion media query collapses it to instant)
+      S.onVisible('.meter', {
+        once: true,
+        threshold: 0.4,
+        enter: function (el) {
+          var fill = el.querySelector('.meter-fill');
+          fill.style.width = fill.getAttribute('data-fill') + '%';
+        }
+      });
+
+      return {};
+    })();
+
+    // --- Section C: Stream Visualizer (D3) ---
+    // A stream = one unique combination of labels; its lines share chunks.
+    // Source: https://grafana.com/docs/loki/latest/get-started/labels/
+    var SECTION_C = (function () {
+      var LOGS = [
+        { t: '10:30:01', app: 'nginx', env: 'prod', host: 'web-01', msg: 'GET /api/cart 200 12ms' },
+        { t: '10:30:02', app: 'api',   env: 'prod', host: 'api-01', msg: 'order 8123 created user=552' },
+        { t: '10:30:02', app: 'nginx', env: 'prod', host: 'web-01', msg: 'GET /api/orders 200 31ms' },
+        { t: '10:30:03', app: 'db',    env: 'prod', host: 'db-01',  msg: 'slow query 412ms SELECT * FROM orders' },
+        { t: '10:30:04', app: 'api',   env: 'dev',  host: 'api-02', msg: 'debug: cache miss key=user:552' },
+        { t: '10:30:05', app: 'nginx', env: 'prod', host: 'web-01', msg: 'GET /healthz 200 1ms' },
+        { t: '10:30:06', app: 'api',   env: 'prod', host: 'api-01', msg: 'payment authorized order=8123' },
+        { t: '10:30:07', app: 'api',   env: 'dev',  host: 'api-02', msg: 'debug: retry attempt=2 backoff=200ms' }
+      ];
+      var STREAM_COLORS = [C.orange, C.blue, C.purple, C.green];
+      var CHUNK_COMPRESSION = 10; // same ~10x figure as Section B; rough teaching estimate
+
+      var W = 860, ROW_H = 34, ROW_GAP = 40;
+      var UNGROUPED_H = 20 + LOGS.length * ROW_GAP + 0;
+
+      // derive streams: unique app|env|host combos in arrival order
+      var streams = [], byKey = {};
+      LOGS.forEach(function (l, i) {
+        l.i = i;
+        var k = l.app + '|' + l.env + '|' + l.host;
+        if (!(k in byKey)) {
+          byKey[k] = streams.length;
+          streams.push({ idx: streams.length, app: l.app, env: l.env, host: l.host, lines: [] });
+        }
+        l.s = byKey[k];
+        l.j = streams[l.s].lines.length;
+        streams[l.s].lines.push(l);
+      });
+
+      // grouped layout: full-width stacked boxes
+      var y = 14;
+      streams.forEach(function (st) {
+        st.boxY = y;
+        st.boxH = 30 + st.lines.length * ROW_H + 8;
+        y += st.boxH + 14;
+      });
+      var GROUPED_H = y + 4;
+
+      var svg = d3.select('#stream-svg');
+      var grouped = false, userToggled = false, autoTimer = null;
+
+      // stream boxes (behind rows)
+      var boxG = svg.selectAll('g.stream-box').data(streams).enter()
+        .append('g')
+        .attr('class', 'stream-box')
+        .attr('tabindex', 0)
+        .attr('role', 'button')
+        .attr('aria-label', function (d) {
+          return 'Stream ' + (d.idx + 1) + ': app ' + d.app + ', env ' + d.env + ', host ' + d.host +
+                 ', ' + d.lines.length + ' log lines. Activate to inspect.';
+        })
+        .style('opacity', 0)
+        .style('pointer-events', 'none');
+
+      boxG.append('rect')
+        .attr('class', 'stream-box-rect')
+        .attr('x', 10).attr('y', function (d) { return d.boxY; })
+        .attr('width', W - 20).attr('height', function (d) { return d.boxH; })
+        .attr('rx', 8)
+        .attr('fill', function (d) { return STREAM_COLORS[d.idx] + '10'; }) // ~6% alpha hex
+        .attr('stroke', function (d) { return STREAM_COLORS[d.idx]; })
+        .attr('stroke-width', 1.5);
+
+      boxG.append('text')
+        .attr('x', 24).attr('y', function (d) { return d.boxY + 20; })
+        .attr('font-family', "'JetBrains Mono', monospace").attr('font-size', 11)
+        .attr('fill', function (d) { return STREAM_COLORS[d.idx]; })
+        .text(function (d) {
+          return 'stream #' + (d.idx + 1) + '  {app="' + d.app + '", env="' + d.env + '", host="' + d.host + '"}  · ' +
+                 d.lines.length + (d.lines.length === 1 ? ' line' : ' lines');
+        });
+
+      // log rows
+      var rowG = svg.selectAll('g.log-row').data(LOGS).enter()
+        .append('g')
+        .attr('class', 'log-row')
+        .attr('transform', function (d) { return 'translate(10,' + (16 + d.i * ROW_GAP) + ')'; });
+
+      rowG.append('rect')
+        .attr('class', 'log-row-rect')
+        .attr('width', W - 20).attr('height', 30).attr('rx', 6);
+
+      rowG.append('text')
+        .attr('x', 10).attr('y', 20)
+        .attr('font-family', "'JetBrains Mono', monospace").attr('font-size', 10.5)
+        .attr('fill', C.textMuted)
+        .text(function (d) { return d.t; });
+
+      // label chips: app / env / host
+      rowG.each(function (d) {
+        var g = d3.select(this);
+        var cx = 76;
+        [['app', d.app], ['env', d.env], ['host', d.host]].forEach(function (pair) {
+          var label = pair[0] + '=' + pair[1];
+          var w = label.length * 6.1 + 14;
+          g.append('rect')
+            .attr('x', cx).attr('y', 6).attr('width', w).attr('height', 18).attr('rx', 9)
+            .attr('fill', C.bg).attr('stroke', C.border);
+          g.append('text')
+            .attr('x', cx + w / 2).attr('y', 19)
+            .attr('text-anchor', 'middle')
+            .attr('font-family', "'JetBrains Mono', monospace").attr('font-size', 10)
+            .attr('fill', C.textSecondary)
+            .text(label);
+          cx += w + 6;
+        });
+        g.append('text')
+          .attr('x', cx + 8).attr('y', 20)
+          .attr('font-family', "'JetBrains Mono', monospace").attr('font-size', 10.5)
+          .attr('fill', C.textPrimary)
+          .text(d.msg);
+        // destination-stream dot (color is not the only cue: the box headers
+        // and explain panel spell out the labels in text)
+        g.append('circle')
+          .attr('cx', W - 36).attr('cy', 15).attr('r', 5)
+          .attr('fill', STREAM_COLORS[d.s]);
+      });
+
+      function streamStats(d) {
+        var rawBytes = d.lines.reduce(function (sum, l) { return sum + l.msg.length + l.t.length + 30; }, 0);
+        return {
+          raw: rawBytes,
+          compressed: Math.max(1, Math.round(rawBytes / CHUNK_COMPRESSION))
+        };
+      }
+
+      function setGrouped(g, animate) {
+        grouped = g;
+        var dur = (animate && !REDUCED) ? 700 : 0;
+        var btn = document.getElementById('stream-toggle');
+        btn.textContent = g ? 'Back to arrival order' : 'Group into streams';
+        btn.setAttribute('aria-pressed', String(g));
+
+        if (g) svg.attr('viewBox', '0 0 ' + W + ' ' + GROUPED_H); // expand first
+
+        rowG.transition().duration(dur)
+          .delay(function (d) { return dur ? d.i * 50 : 0; })
+          .attr('transform', function (d) {
+            if (!g) return 'translate(10,' + (16 + d.i * ROW_GAP) + ')';
+            var st = streams[d.s];
+            return 'translate(24,' + (st.boxY + 30 + d.j * ROW_H) + ')';
+          });
+        rowG.select('rect.log-row-rect').transition().duration(dur)
+          .attr('width', g ? W - 48 : W - 20)
+          .attr('stroke', function (d) { return g ? STREAM_COLORS[d.s] : C.border; })
+          .attr('stroke-opacity', g ? 0.5 : 1);
+
+        boxG.transition().duration(dur ? 400 : 0).delay(dur ? 250 : 0)
+          .style('opacity', g ? 1 : 0);
+        boxG.style('pointer-events', g ? 'auto' : 'none')
+            .attr('tabindex', g ? 0 : -1);
+
+        if (!g) {
+          var shrink = function () { svg.attr('viewBox', '0 0 ' + W + ' ' + UNGROUPED_H); };
+          if (dur) setTimeout(shrink, dur + LOGS.length * 50 + 60); else shrink();
+        }
+      }
+      svg.attr('viewBox', '0 0 ' + W + ' ' + UNGROUPED_H);
+      setGrouped(false, false);
+
+      function inspect(d) {
+        var stats = streamStats(d);
+        boxG.select('rect').attr('stroke-width', function (b) { return b.idx === d.idx ? 3 : 1.5; });
+        document.getElementById('stream-explain').innerHTML =
+          '<strong style="color:' + STREAM_COLORS[d.idx] + '">stream #' + (d.idx + 1) + '</strong> ' +
+          '<code>{app="' + d.app + '", env="' + d.env + '", host="' + d.host + '"}</code><br>' +
+          '<span class="text-secondary">' +
+          d.lines.length + ' log line' + (d.lines.length === 1 ? '' : 's') +
+          ' · 3 unique labels · ~' + stats.raw + ' B raw → ~' + stats.compressed + ' B compressed (~10×).' +
+          ' All of these lines are stored together in the same compressed chunk.</span>';
+      }
+      boxG.on('click', function (event, d) { inspect(d); });
+      boxG.on('keydown', function (event, d) {
+        if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); inspect(d); }
+      });
+      // quick stats on hover/tap via tippy as well
+      boxG.attr('data-tippy-content', function (d) {
+        var stats = streamStats(d);
+        return d.lines.length + ' lines · labels: app, env, host · ~' + stats.raw +
+               ' B raw, ~' + stats.compressed + ' B compressed. One stream = one unique label combination.';
+      });
+
+      document.getElementById('stream-toggle').addEventListener('click', function () {
+        userToggled = true;
+        if (autoTimer) { clearTimeout(autoTimer); autoTimer = null; }
+        setGrouped(!grouped, true);
+      });
+
+      // auto-demonstrate the grouping the first time it scrolls into view
+      S.onVisible('#stream-viz', {
+        once: true,
+        enter: function () {
+          if (REDUCED) { setGrouped(true, false); return; }
+          autoTimer = setTimeout(function () { if (!userToggled) setGrouped(true, true); }, 900);
+        }
+      });
+
+      return {};
+    })();
+
+    // --- Section D: Labels vs Content Split (D3) ---
+    // Labels -> index; raw line -> compressed chunk in object storage.
+    // Source: https://grafana.com/docs/loki/latest/get-started/architecture/
+    var SECTION_D = (function () {
+      var W = 860, H = 300;
+      var svg = d3.select('#split-svg').attr('viewBox', '0 0 ' + W + ' ' + H);
+      var split = false, userToggled = false, autoTimer = null;
+      var DUR = 800;
+
+      // --- the two destination boxes (hidden until split) ---
+      var idxBox = svg.append('g').style('opacity', 0)
+        .attr('data-tippy-content',
+          'These labels go into the index. Loki can instantly find all chunks that contain logs from ' +
+          'app="myapp" in env="prod" — without reading any log content.');
+      idxBox.append('rect')
+        .attr('class', 'glow-orange')
+        .attr('x', 20).attr('y', 50).attr('width', 390).attr('height', 215).attr('rx', 10)
+        .attr('fill', C.surface).attr('stroke', C.orange).attr('stroke-width', 2);
+      idxBox.append('text')
+        .attr('x', 215).attr('y', 80).attr('text-anchor', 'middle')
+        .attr('font-family', "'Space Grotesk', sans-serif").attr('font-weight', 600)
+        .attr('font-size', 14).attr('letter-spacing', '0.1em')
+        .attr('fill', C.orange).text('INDEX — INDEXED');
+      idxBox.append('text').attr('class', 'svg-text')
+        .attr('x', 215).attr('y', 100).attr('text-anchor', 'middle')
+        .text('a handful of key=value pairs per stream');
+      idxBox.append('text').attr('class', 'svg-text')
+        .attr('x', 215).attr('y', 205).attr('text-anchor', 'middle')
+        .attr('fill', C.textSecondary)
+        .text('label set → which chunks hold its logs');
+      idxBox.append('text').attr('class', 'svg-text')
+        .attr('x', 215).attr('y', 245).attr('text-anchor', 'middle')
+        .attr('fill', C.textMuted)
+        .text('tiny · queried first · the only thing indexed');
+
+      var chunkBox = svg.append('g').style('opacity', 0)
+        .attr('data-tippy-content',
+          'This gets compressed (Snappy or gzip) and stored in object storage. Loki only reads it when ' +
+          'the index has already told it which chunks to fetch.');
+      chunkBox.append('rect')
+        .attr('x', 450).attr('y', 50).attr('width', 390).attr('height', 215).attr('rx', 10)
+        .attr('fill', C.surfaceRaised).attr('stroke', C.border).attr('stroke-width', 1.5);
+      chunkBox.append('text')
+        .attr('x', 645).attr('y', 80).attr('text-anchor', 'middle')
+        .attr('font-family', "'Space Grotesk', sans-serif").attr('font-weight', 600)
+        .attr('font-size', 14).attr('letter-spacing', '0.1em')
+        .attr('fill', C.textSecondary).text('CHUNK — NOT INDEXED');
+      chunkBox.append('text').attr('class', 'svg-text')
+        .attr('x', 645).attr('y', 100).attr('text-anchor', 'middle')
+        .text('the raw line, byte for byte — just compressed');
+      chunkBox.append('text').attr('class', 'svg-text')
+        .attr('x', 645).attr('y', 205).attr('text-anchor', 'middle')
+        .attr('fill', C.green)
+        .text('snappy / gzip · ~10× smaller');
+      chunkBox.append('text').attr('class', 'svg-text')
+        .attr('x', 645).attr('y', 245).attr('text-anchor', 'middle')
+        .attr('fill', C.textMuted)
+        .text('stored in object storage (S3, GCS, disk)');
+
+      // --- the arriving log entry card ---
+      var card = svg.append('rect')
+        .attr('class', 'split-card-rect')
+        .attr('x', 170).attr('y', 85).attr('width', 520).attr('height', 120).attr('rx', 10);
+      var cardTitle = svg.append('text').attr('class', 'svg-text')
+        .attr('x', 430).attr('y', 75).attr('text-anchor', 'middle')
+        .attr('fill', C.textMuted)
+        .text('one log entry, as it arrives at Loki');
+
+      // labels group (will fly LEFT into the index)
+      var gLabels = svg.append('g')
+        .attr('transform', 'translate(430,120)');
+      gLabels.append('text')
+        .attr('text-anchor', 'middle')
+        .attr('font-family', "'JetBrains Mono', monospace").attr('font-size', 13)
+        .attr('fill', C.orange)
+        .text('{app="myapp", env="prod"}');
+
+      // content group (will fly RIGHT into the chunk)
+      var gContent = svg.append('g')
+        .attr('transform', 'translate(430,155)');
+      gContent.append('text')
+        .attr('text-anchor', 'middle')
+        .attr('font-family', "'JetBrains Mono', monospace").attr('font-size', 11.5)
+        .attr('fill', C.textPrimary)
+        .text('2024-01-15T10:30:00Z level=error');
+      gContent.append('text')
+        .attr('y', 22).attr('text-anchor', 'middle')
+        .attr('font-family', "'JetBrains Mono', monospace").attr('font-size', 11.5)
+        .attr('fill', C.textPrimary)
+        .text('msg="database connection failed" service=api');
+
+      function setSplit(s, animate) {
+        split = s;
+        var dur = (animate && !REDUCED) ? DUR : 0;
+        var btn = document.getElementById('split-toggle');
+        btn.textContent = s ? 'Reunite the entry' : 'Split the log entry';
+        btn.setAttribute('aria-pressed', String(s));
+
+        card.transition().duration(dur * 0.6).style('opacity', s ? 0 : 1);
+        cardTitle.transition().duration(dur * 0.6).style('opacity', s ? 0 : 1);
+
+        gLabels.transition().duration(dur).ease(d3.easeCubicInOut)
+          .attr('transform', s ? 'translate(215,150)' : 'translate(430,120)');
+        // content shrinks slightly as it lands — visual cue for compression
+        gContent.transition().duration(dur).ease(d3.easeCubicInOut)
+          .attr('transform', s ? 'translate(645,140) scale(0.86)' : 'translate(430,155) scale(1)');
+
+        idxBox.transition().duration(dur ? 450 : 0).delay(dur ? dur * 0.45 : 0).style('opacity', s ? 1 : 0);
+        chunkBox.transition().duration(dur ? 450 : 0).delay(dur ? dur * 0.45 : 0).style('opacity', s ? 1 : 0);
+        // hidden boxes must not capture taps/hovers (tippy targets)
+        idxBox.style('pointer-events', s ? 'auto' : 'none');
+        chunkBox.style('pointer-events', s ? 'auto' : 'none');
+      }
+      setSplit(false, false);
+
+      document.getElementById('split-toggle').addEventListener('click', function () {
+        userToggled = true;
+        if (autoTimer) { clearTimeout(autoTimer); autoTimer = null; }
+        setSplit(!split, true);
+      });
+
+      // auto-demonstrate the split on first view
+      S.onVisible('#split-viz', {
+        once: true,
+        enter: function () {
+          if (REDUCED) { setSplit(true, false); return; }
+          autoTimer = setTimeout(function () { if (!userToggled) setSplit(true, true); }, 900);
+        }
+      });
+
+      return {};
+    })();
+
+    // --- Section E: Tooltips (Tippy) ---
+    var SECTION_E = (function () {
+      if (window.tippy) {
+        tippy('[data-tippy-content]', {
+          theme: 'loki',
+          maxWidth: 320,
+          touch: true // tap-to-show on touch devices (no hover dependence)
+        });
+      }
+      return {};
+    })();
+  })();
+  </script>
+</body>
+</html>
