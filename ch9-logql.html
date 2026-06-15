@@ -1,0 +1,1701 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Ch 9: LogQL — The Query Language — Loki, Inside Out</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="./styles.css">
+  <!-- CDN libs used by THIS chapter only -->
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4/dist/chart.umd.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/animejs/3.2.1/anime.min.js"></script>
+  <script src="https://unpkg.com/@popperjs/core@2/dist/umd/popper.min.js"></script>
+  <script src="https://unpkg.com/tippy.js@6/dist/tippy-bundle.umd.min.js"></script>
+  <style>
+    /* ---------- chapter-specific styles (blue = query path) ---------- */
+
+    .ch9-accent { color: var(--accent-blue); }
+
+    /* query bar */
+    .q-bar { display: flex; gap: 0.6rem; align-items: stretch; flex-wrap: wrap; }
+    .q-input {
+      flex: 1; min-width: 240px; font-family: var(--font-mono); font-size: 0.92rem;
+      background: var(--surface); color: var(--text-primary);
+      border: 1px solid var(--accent-blue); border-radius: var(--radius-sm);
+      padding: 0.6rem 0.8rem; min-height: 46px;
+    }
+    .q-input:focus { outline: 2px solid var(--accent-blue); outline-offset: -1px; }
+    .btn-run { background: var(--accent-blue); border-color: var(--accent-blue); color: #06121c; }
+    .btn-run:hover { filter: brightness(1.1); border-color: var(--accent-blue); }
+
+    .count-pill {
+      font-family: var(--font-mono); font-size: 0.76rem;
+      border: 1px solid var(--accent-blue); color: var(--accent-blue);
+      border-radius: 999px; padding: 0.18rem 0.7rem; background: rgba(56,189,248,0.08);
+      display: inline-block; margin: 0.15rem 0.3rem 0.15rem 0;
+    }
+
+    /* Section A — selector builder */
+    .sel-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; align-items: start; }
+    @media (max-width: 820px) { .sel-grid { grid-template-columns: 1fr; } }
+    .lbl-group { margin-bottom: 0.9rem; }
+    .lbl-group .lbl-name {
+      font-family: var(--font-display); font-weight: 600; font-size: 0.72rem;
+      text-transform: uppercase; letter-spacing: 0.08em; color: var(--text-secondary);
+      margin-bottom: 0.35rem;
+    }
+    .op-toggle { display: inline-flex; gap: 0; border: 1px solid var(--border); border-radius: var(--radius-sm); overflow: hidden; margin: 0.2rem 0 0.7rem; }
+    .op-btn {
+      font-family: var(--font-mono); font-size: 0.82rem; min-height: 36px;
+      padding: 0.3rem 0.7rem; border: none; border-right: 1px solid var(--border);
+      background: var(--surface-raised); color: var(--text-secondary); cursor: pointer;
+    }
+    .op-btn:last-child { border-right: none; }
+    .op-btn[aria-pressed="true"] { background: rgba(56,189,248,0.16); color: var(--accent-blue); }
+    .sel-output {
+      font-family: var(--font-mono); font-size: 0.95rem; color: var(--accent-blue);
+      background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-sm);
+      padding: 0.7rem 0.9rem; word-break: break-all; min-height: 46px;
+    }
+
+    /* result list */
+    .results { max-height: 360px; overflow: auto; margin-top: 0.7rem; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface); }
+    .results.empty { display: flex; align-items: center; justify-content: center; color: var(--text-muted); font-family: var(--font-mono); font-size: 0.82rem; min-height: 80px; }
+    .log-line {
+      font-family: var(--font-mono); font-size: 0.74rem; line-height: 1.5;
+      padding: 0.35rem 0.7rem; border-bottom: 1px solid var(--border);
+      white-space: pre-wrap; word-break: break-word; color: var(--text-primary);
+    }
+    .log-line:last-child { border-bottom: none; }
+    .log-line .ll-time { color: var(--text-muted); }
+    .log-line .ll-lbl { color: var(--accent-purple); }
+    .hl-match { background: rgba(56,189,248,0.22); color: var(--accent-blue); border-radius: 3px; padding: 0 0.12em; }
+    .results-note { font-family: var(--font-mono); font-size: 0.72rem; color: var(--text-muted); padding: 0.4rem 0.7rem; }
+
+    /* operator explainer rows */
+    .op-rows { width: 100%; border-collapse: collapse; font-size: 0.86rem; }
+    .op-rows td { border-bottom: 1px solid var(--border); padding: 0.55rem 0.6rem; vertical-align: top; }
+    .op-rows td.op-sym { font-family: var(--font-mono); color: var(--accent-blue); white-space: nowrap; font-weight: 600; }
+    .op-rows td.op-ex { font-family: var(--font-mono); font-size: 0.8rem; color: var(--text-secondary); white-space: nowrap; }
+
+    /* Section B — funnel */
+    .filter-chips { display: flex; flex-wrap: wrap; gap: 0.4rem; margin: 0.6rem 0 1rem; }
+    .funnel { display: flex; flex-direction: column; gap: 0.5rem; }
+    .funnel-stage { display: grid; grid-template-columns: minmax(140px, 32%) 1fr auto; gap: 0.7rem; align-items: center; }
+    .funnel-stage .fs-label { font-family: var(--font-mono); font-size: 0.78rem; color: var(--text-primary); word-break: break-all; }
+    .funnel-track { background: var(--surface-raised); border-radius: 4px; height: 26px; overflow: hidden; }
+    .funnel-bar { height: 100%; background: linear-gradient(90deg, rgba(56,189,248,0.85), rgba(56,189,248,0.45)); width: 0; transition: width 0.6s ease; border-radius: 4px; }
+    .funnel-bar.base { background: linear-gradient(90deg, rgba(167,139,250,0.85), rgba(167,139,250,0.45)); }
+    .funnel-count { font-family: var(--font-mono); font-size: 0.82rem; color: var(--accent-blue); white-space: nowrap; min-width: 90px; text-align: right; }
+    .funnel-count .drop { color: var(--text-muted); font-size: 0.72rem; }
+
+    /* Section C — parser dissection */
+    .dissect { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 1rem; margin-top: 0.8rem; }
+    .dissect-raw { font-family: var(--font-mono); font-size: 0.8rem; background: var(--surface-raised); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 0.6rem 0.8rem; word-break: break-all; }
+    .field-row { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-top: 0.8rem; min-height: 34px; }
+    .field-chip {
+      font-family: var(--font-mono); font-size: 0.76rem; border-radius: var(--radius-sm);
+      padding: 0.25rem 0.6rem; border: 1px solid var(--accent-blue); color: var(--accent-blue);
+      background: rgba(56,189,248,0.08); opacity: 0; transform: translateY(8px);
+    }
+    .field-chip .fk { color: var(--text-secondary); }
+    .parser-tabs { display: flex; gap: 0.4rem; flex-wrap: wrap; margin-bottom: 0.6rem; }
+    .parser-tab { min-height: 40px; padding: 0.4rem 0.9rem; border: 1px solid var(--border); background: var(--surface-raised); color: var(--text-secondary); border-radius: var(--radius-sm); font-family: var(--font-mono); font-size: 0.84rem; cursor: pointer; }
+    .parser-tab[aria-selected="true"] { color: var(--accent-blue); border-color: var(--accent-blue); }
+    .post-filter { font-family: var(--font-mono); font-size: 0.82rem; margin-top: 0.8rem; color: var(--text-secondary); }
+    .post-filter b { color: var(--accent-blue); }
+
+    /* Section D — metric demos */
+    .metric-demo { border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); padding: 1.1rem 1.2rem; margin: 1.1rem 0; }
+    .metric-demo .mq {
+      font-family: var(--font-mono); font-size: 0.86rem; color: var(--accent-blue);
+      background: var(--surface-raised); border: 1px solid var(--border); border-radius: var(--radius-sm);
+      padding: 0.5rem 0.7rem; word-break: break-all; display: block; margin-bottom: 0.6rem;
+    }
+    .metric-demo .mflow { font-family: var(--font-mono); font-size: 0.78rem; color: var(--text-secondary); margin: 0 0 0.7rem; }
+    .metric-demo .mflow .arrow { color: var(--accent-orange); }
+    .metric-demo .usecase { font-size: 0.85rem; color: var(--text-secondary); margin-top: 0.6rem; }
+    .metric-demo .usecase b { color: var(--text-primary); }
+
+    .chart-box { position: relative; width: 100%; height: 280px; }
+    .chart-box > canvas { max-height: 100%; }
+    @media (max-width: 767px) { .chart-box { height: 220px; } }
+
+    /* Lab */
+    .lab-presets { display: flex; flex-wrap: wrap; gap: 0.4rem; margin: 0.8rem 0; }
+    .preset-btn {
+      font-family: var(--font-mono); font-size: 0.76rem; min-height: 40px;
+      padding: 0.35rem 0.7rem; border: 1px solid var(--border); border-radius: var(--radius-sm);
+      background: var(--surface-raised); color: var(--text-primary); cursor: pointer; text-align: left;
+    }
+    .preset-btn:hover { border-color: var(--accent-blue); }
+    .preset-btn .pq { color: var(--accent-blue); display: block; }
+    .preset-btn .pd { color: var(--text-muted); font-size: 0.68rem; }
+
+    .lab-layout { display: grid; grid-template-columns: 1.3fr 1fr; gap: 1.1rem; align-items: start; margin-top: 1rem; }
+    @media (max-width: 920px) { .lab-layout { grid-template-columns: 1fr; } }
+
+    .panel { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 1.1rem; }
+    .panel h3 { margin-top: 0; font-size: 1rem; }
+    .panel .panel-kicker { font-family: var(--font-mono); font-size: 0.7rem; color: var(--text-muted); margin: 0 0 0.7rem; }
+
+    .exec-plan { list-style: none; padding: 0; margin: 0; font-family: var(--font-mono); font-size: 0.82rem; }
+    .exec-plan li { padding: 0.32rem 0; border-bottom: 1px dashed var(--border); display: flex; justify-content: space-between; gap: 0.8rem; }
+    .exec-plan li:last-child { border-bottom: none; }
+    .exec-plan .ep-k { color: var(--text-secondary); }
+    .exec-plan .ep-v { color: var(--accent-blue); text-align: right; word-break: break-word; }
+
+    .narrate {
+      margin-top: 0.9rem; border-left: 3px solid var(--accent-blue);
+      background: var(--surface-raised); border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+      padding: 0.8rem 1rem; font-size: 0.88rem; line-height: 1.6; color: var(--text-primary);
+    }
+    .narrate code { background: var(--surface); }
+    .narrate-toggle { background: none; border: none; color: var(--accent-blue); font-family: var(--font-display); font-weight: 600; cursor: pointer; padding: 0.4rem 0; font-size: 0.85rem; }
+
+    .unsup {
+      border-left: 3px solid var(--warn); background: var(--surface-raised);
+      border-radius: 0 var(--radius-sm) var(--radius-sm) 0; padding: 0.8rem 1rem;
+      font-size: 0.88rem; line-height: 1.6; margin-top: 0.8rem;
+    }
+    .unsup .u-title { font-family: var(--font-display); font-weight: 600; text-transform: uppercase; letter-spacing: 0.07em; font-size: 0.72rem; color: var(--warn); margin-bottom: 0.3rem; }
+    .err-box { border-left-color: var(--error); }
+    .err-box .u-title { color: var(--error); }
+
+    .lab-chart-wrap { margin-top: 0.8rem; }
+  </style>
+</head>
+<body data-chapter="9">
+  <div id="site-nav"></div>
+  <main class="container">
+    <div class="page-nav" data-page-nav></div>
+
+    <header class="chapter-header">
+      <p class="chapter-kicker">Chapter 9 of 10</p>
+      <h1>LogQL — <span class="ch9-accent">The Query Language</span></h1>
+      <p class="lead">
+        Everything you've learned about streams, chunks, and the TSDB index exists to answer one
+        thing: a <strong>query</strong>. LogQL is how you ask. This chapter builds you up from a bare
+        stream selector to metric queries that turn logs into graphs — and ends with a real
+        <strong class="ch9-accent">LogQL playground</strong> that parses and runs your queries in the
+        browser against 200 synthetic log lines.
+      </p>
+      <p>
+        <span class="chip blue">query path · reads</span>
+        <span class="chip orange">interactive builders</span>
+        <span class="chip blue">live LogQL engine</span>
+      </p>
+      <div class="callout">
+        <div class="callout-title">A LogQL query has two halves</div>
+        Every query starts with a <strong>stream selector</strong> <code>{label="value"}</code> that
+        picks which streams to read. After that, an optional <strong>pipeline</strong> of
+        <code>| filters</code> and <code>| parsers</code> narrows and enriches the lines. Wrap the
+        whole thing in a <strong>metric function</strong> like <code>rate(...)</code> and you get a
+        number you can graph. We'll build each piece in order.
+        <span class="badge-source">Source: grafana.com/docs/loki/latest/query/</span>
+      </div>
+    </header>
+
+    <!-- ==================== SECTION A: STREAM SELECTORS ==================== -->
+    <section class="section reveal" id="sec-a" aria-labelledby="a-heading">
+      <h2 id="a-heading">A · Log stream selectors — picking which streams to read</h2>
+      <p>
+        The selector is the only part of a query that touches the <strong>index</strong>. Loki uses
+        it to find the matching streams' posting lists before a single byte of log content is read.
+        Click the value chips below to build a selector and watch the matching lines update live.
+      </p>
+
+      <div class="viz">
+        <div class="sel-grid">
+          <div>
+            <div class="label" style="margin-bottom:0.5rem">Build a selector</div>
+            <div id="sel-builder"></div>
+            <div class="label" style="margin:0.6rem 0 0.3rem">Resulting selector</div>
+            <div class="sel-output" id="sel-output">{}</div>
+            <div style="margin-top:0.7rem">
+              <span class="count-pill" id="sel-streams">Selected streams: 0</span>
+              <span class="count-pill" id="sel-lines">Log lines in range: 0</span>
+            </div>
+          </div>
+          <div>
+            <div class="label" style="margin-bottom:0.5rem">Matching lines</div>
+            <div class="results empty" id="sel-results">Click a chip to select streams.</div>
+          </div>
+        </div>
+      </div>
+
+      <h3>The four selector operators</h3>
+      <p class="text-secondary" style="font-size:0.9rem">
+        Regex operators (<code>=~</code>, <code>!~</code>) are <strong>fully anchored</strong> — the
+        pattern must match the <em>entire</em> label value, as if wrapped in <code>^(?:&hellip;)$</code>.
+      </p>
+      <div class="viz">
+        <table class="op-rows">
+          <tbody>
+            <tr><td class="op-sym">=</td><td>Exact match.</td><td class="op-ex">{app="nginx"}</td><td class="text-secondary">only nginx</td></tr>
+            <tr><td class="op-sym">!=</td><td>Not equal.</td><td class="op-ex">{app!="worker"}</td><td class="text-secondary">everything except worker</td></tr>
+            <tr><td class="op-sym">=~</td><td>Regex match (anchored).</td><td class="op-ex">{app=~"nginx|worker"}</td><td class="text-secondary">nginx or worker</td></tr>
+            <tr><td class="op-sym">!~</td><td>Negative regex (anchored).</td><td class="op-ex">{env!~"staging"}</td><td class="text-secondary">only production</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <span class="badge-source">Source: grafana.com/docs/loki/latest/query/log_queries/#log-stream-selector</span>
+    </section>
+
+    <!-- ==================== SECTION B: FILTER PIPELINE ==================== -->
+    <section class="section reveal" id="sec-b" aria-labelledby="b-heading">
+      <h2 id="b-heading">B · Line filters — the pipeline funnel</h2>
+      <p>
+        Once a selector has chosen the streams, <strong>line filters</strong> scan the raw log text and
+        keep or drop each line. They are pure substring / regex tests on the line — Loki reads the
+        chunk content to evaluate them. Add stages below and watch the funnel narrow.
+      </p>
+
+      <div class="viz">
+        <div class="label" style="margin-bottom:0.4rem">Base selector: <span class="ch9-accent" style="font-family:var(--font-mono)">{app="nginx"}</span> &mdash; click filter stages to chain them</div>
+        <div class="filter-chips" id="funnel-chips"></div>
+        <div class="funnel" id="funnel"></div>
+        <p class="text-secondary" style="font-size:0.82rem;margin-top:0.9rem">
+          Notice that <code>|= "500"</code> is a blunt instrument — it matches the substring "500"
+          <em>anywhere</em> in the line (a status code, but also a byte count or a path). That's
+          exactly why precise regex like <code>|~ "\" 5[0-9]{2} "</code> exists.
+        </p>
+      </div>
+
+      <div class="viz">
+        <table class="op-rows">
+          <tbody>
+            <tr><td class="op-sym">|=</td><td>Line contains string.</td><td class="op-ex">{app="nginx"} |= "500"</td></tr>
+            <tr><td class="op-sym">!=</td><td>Line does NOT contain string.</td><td class="op-ex">{app="nginx"} != "200"</td></tr>
+            <tr><td class="op-sym">|~</td><td>Line matches regex (unanchored).</td><td class="op-ex">{app="nginx"} |~ "5[0-9]{2}"</td></tr>
+            <tr><td class="op-sym">!~</td><td>Line does NOT match regex.</td><td class="op-ex">{app="nginx"} !~ "GET|HEAD"</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="callout insight">
+        <div class="callout-title">Why the order matters</div>
+        Loki applies line filters as early as possible, before parsers, because a cheap substring test
+        on raw bytes throws away most lines before the expensive work (JSON/logfmt parsing) ever runs.
+        Put your most selective <code>|=</code> first.
+      </div>
+      <span class="badge-source">Source: grafana.com/docs/loki/latest/query/log_queries/#line-filter-expression</span>
+    </section>
+
+    <!-- ==================== SECTION C: PARSERS ==================== -->
+    <section class="section reveal" id="sec-c" aria-labelledby="c-heading">
+      <h2 id="c-heading">C · Parser expressions — extracting fields at query time</h2>
+      <p>
+        Parsers crack open the log line and pull out <strong>key=value</strong> fields. Those fields
+        become labels you can filter on further down the pipeline — without ever indexing them. This
+        is the magic that lets Loki keep a tiny index but still answer "show me requests where
+        <code>duration &gt; 5000</code>".
+      </p>
+
+      <div class="viz">
+        <div class="parser-tabs" id="parser-tabs" role="tablist">
+          <button class="parser-tab" role="tab" aria-selected="true" data-parser="json">| json</button>
+          <button class="parser-tab" role="tab" aria-selected="false" data-parser="logfmt">| logfmt</button>
+          <button class="parser-tab" role="tab" aria-selected="false" data-parser="pattern">| pattern</button>
+        </div>
+        <div class="dissect">
+          <div class="label" style="margin-bottom:0.3rem" id="parser-desc"></div>
+          <div class="dissect-raw" id="parser-raw"></div>
+          <div class="viz-controls" style="margin:0.7rem 0 0">
+            <button class="btn btn-run" id="parser-run">▶ Parse this line</button>
+          </div>
+          <div class="label" style="margin:0.7rem 0 0.2rem">Extracted fields</div>
+          <div class="field-row" id="parser-fields"></div>
+          <div class="post-filter" id="parser-post"></div>
+        </div>
+      </div>
+      <div class="callout">
+        <div class="callout-title">Post-parse label filters</div>
+        After a parser runs, you can compare extracted fields with <code>=</code>, <code>!=</code>,
+        <code>=~</code>, <code>!~</code> and the numeric operators <code>&gt; &lt; &gt;= &lt;=</code>.
+        Numeric comparisons (<code>| duration &gt; 5000</code>) parse the field value as a number, so
+        <code>"5012"</code> and <code>"128ms"</code> both compare on their leading numeric value.
+      </div>
+      <span class="badge-source">Source: grafana.com/docs/loki/latest/query/log_queries/#parser-expression</span>
+    </section>
+
+    <!-- ==================== SECTION D: METRIC QUERIES ==================== -->
+    <section class="section reveal" id="sec-d" aria-labelledby="d-heading">
+      <h2 id="d-heading">D · Metric queries — turning logs into graphs</h2>
+      <p>
+        Wrap a log query in a metric function and Loki counts, rates, or quantiles the matching lines
+        over time, producing a numeric time series — exactly like a Prometheus metric. Every chart
+        below is computed live from the same 200-line dataset the playground uses.
+      </p>
+
+      <div class="metric-demo" id="md-rate">
+        <h3 style="margin-top:0">rate() — log lines per second</h3>
+        <code class="mq">rate({app="nginx"}[5m])</code>
+        <p class="mflow">count lines in each 5m window <span class="arrow">&rarr;</span> divide by 300s <span class="arrow">&rarr;</span> lines/second</p>
+        <div class="chart-box"><canvas id="chart-rate" aria-label="Nginx request rate over time"></canvas></div>
+        <p class="usecase"><b>Use case:</b> alert on sudden drops (service down) or spikes (traffic surge).</p>
+      </div>
+
+      <div class="metric-demo" id="md-count">
+        <h3 style="margin-top:0">count_over_time() — matching lines per window</h3>
+        <code class="mq">count_over_time({app="nginx"} |= "500" [1h])</code>
+        <p class="mflow">select nginx <span class="arrow">&rarr;</span> keep lines containing "500" <span class="arrow">&rarr;</span> count per 1h bucket</p>
+        <div class="chart-box"><canvas id="chart-count" aria-label="Nginx error count per hour"></canvas></div>
+        <p class="usecase"><b>Use case:</b> error-rate monitoring per hour.</p>
+      </div>
+
+      <div class="metric-demo" id="md-sum">
+        <h3 style="margin-top:0">sum() by () — aggregate across a label</h3>
+        <code class="mq">sum(rate({app=~"nginx|worker"}[5m])) by (env)</code>
+        <p class="mflow">rate per stream <span class="arrow">&rarr;</span> group by <code>env</code> <span class="arrow">&rarr;</span> one line per env value</p>
+        <div class="chart-box"><canvas id="chart-sum" aria-label="Request rate by environment"></canvas></div>
+        <p class="usecase"><b>Use case:</b> compare production (nginx) vs staging (worker) traffic on one chart.</p>
+      </div>
+
+      <div class="metric-demo" id="md-bytes">
+        <h3 style="margin-top:0">bytes_rate() — bytes ingested per second</h3>
+        <code class="mq">bytes_rate({app="nginx"}[5m])</code>
+        <p class="mflow">sum line bytes per 5m window <span class="arrow">&rarr;</span> divide by 300s <span class="arrow">&rarr;</span> bytes/second</p>
+        <div class="chart-box"><canvas id="chart-bytes" aria-label="Nginx log ingestion volume"></canvas></div>
+        <p class="usecase"><b>Use case:</b> monitor log volume for cost control.</p>
+      </div>
+
+      <div class="metric-demo" id="md-quant">
+        <h3 style="margin-top:0">histogram_quantile() with unwrap — latency percentiles</h3>
+        <code class="mq">histogram_quantile(0.95, sum(rate({app="payment-api"} | json | unwrap duration [5m])) by (le))</code>
+        <p class="mflow"><code>| json</code> extracts fields <span class="arrow">&rarr;</span> <code>| unwrap duration</code> turns the field into a numeric stream <span class="arrow">&rarr;</span> compute p50 / p95 / p99 per window</p>
+        <div class="chart-box"><canvas id="chart-quant" aria-label="Payment-api latency percentiles"></canvas></div>
+        <p class="usecase"><b>Use case:</b> SLO tracking — is p95 latency under target?</p>
+        <p class="text-secondary" style="font-size:0.78rem">
+          Real Loki builds <code>le</code> buckets and interpolates; this playground computes the true
+          quantile of the unwrapped <code>duration</code> values per window, which is close enough to
+          show the shape.
+        </p>
+      </div>
+      <span class="badge-source">Source: grafana.com/docs/loki/latest/query/metric_queries/</span>
+    </section>
+
+    <!-- ==================== LAB: PLAYGROUND ==================== -->
+    <section class="section reveal" id="lab" aria-labelledby="lab-heading">
+      <h2 id="lab-heading">Lab · The LogQL Playground</h2>
+      <p>
+        A real LogQL engine — hand-written tokenizer, recursive-descent parser, and evaluator — runs
+        entirely in your browser against the 200-line dataset. Type any query or click a preset.
+        Supported: selectors (<code>= != =~ !~</code>), line filters (<code>|= != |~ !~</code>),
+        parsers (<code>| json</code>, <code>| logfmt</code>, <code>| pattern</code>), post-parse label
+        filters, and metric functions (<code>rate</code>, <code>count_over_time</code>,
+        <code>bytes_rate</code>, <code>sum/avg by</code>, <code>histogram_quantile</code> +
+        <code>unwrap</code>). Anything else degrades gracefully with an explanation.
+      </p>
+
+      <div class="viz">
+        <div class="q-bar">
+          <input class="q-input" id="lab-q" value='{app="nginx"} |= "500"' aria-label="LogQL query" spellcheck="false" autocomplete="off">
+          <button class="btn btn-run" id="lab-run">▶ Run</button>
+        </div>
+        <div class="lab-presets" id="lab-presets"></div>
+
+        <div class="lab-layout">
+          <div class="panel">
+            <p class="panel-kicker">RESULTS</p>
+            <div id="lab-out"></div>
+            <div class="lab-chart-wrap hidden" id="lab-chart-wrap">
+              <div class="chart-box"><canvas id="lab-chart" aria-label="Metric query result"></canvas></div>
+            </div>
+            <div class="results empty" id="lab-results">Run a query to see matching lines.</div>
+          </div>
+
+          <div class="panel">
+            <p class="panel-kicker">EXECUTION PLAN</p>
+            <ul class="exec-plan" id="lab-plan">
+              <li><span class="ep-k">Status</span><span class="ep-v">idle</span></li>
+            </ul>
+            <button class="narrate-toggle" id="narrate-toggle" aria-expanded="false">▸ How did this query run?</button>
+            <div class="narrate hidden" id="lab-narrate"></div>
+          </div>
+        </div>
+      </div>
+      <span class="badge-source">Engine implements a meaningful subset of grafana.com/docs/loki/latest/query/</span>
+    </section>
+
+    <div class="page-nav" data-page-nav></div>
+  </main>
+  <div id="site-footer"></div>
+  <script src="./nav.js"></script>
+  <script>
+  // ============================================================
+  // CHAPTER 9 — LogQL: The Query Language
+  // ============================================================
+  // A real (subset) LogQL tokenizer + recursive-descent parser +
+  // evaluator, run in-browser against a deterministic 200-line dataset.
+  // Source: https://grafana.com/docs/loki/latest/query/
+  'use strict';
+  var S = window.LokiShared, C = S.COLORS, RM = S.reducedMotion();
+  function el(id) { return document.getElementById(id); }
+  function esc(s) {
+    return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }
+  function pad2(n) { return n < 10 ? '0' + n : '' + n; }
+
+  // ============================================================
+  // 1. DETERMINISTIC SYNTHETIC DATASET (200 lines, seeded PRNG)
+  // ============================================================
+  var DATA = (function () {
+    // mulberry32 — deterministic so the dataset is identical every load.
+    function mulberry32(a) {
+      return function () {
+        a |= 0; a = (a + 0x6D2B79F5) | 0;
+        var t = Math.imul(a ^ (a >>> 15), 1 | a);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+      };
+    }
+    var rng = mulberry32(0x10C1F00D);
+    function rnd() { return rng(); }
+    function randInt(lo, hi) { return lo + Math.floor(rnd() * (hi - lo + 1)); }
+    function pick(arr) { return arr[Math.floor(rnd() * arr.length)]; }
+    function weighted(pairs) { // [[val, w], ...]
+      var total = 0, i;
+      for (i = 0; i < pairs.length; i++) total += pairs[i][1];
+      var r = rnd() * total;
+      for (i = 0; i < pairs.length; i++) { r -= pairs[i][1]; if (r <= 0) return pairs[i][0]; }
+      return pairs[pairs.length - 1][0];
+    }
+
+    var BASE = Date.UTC(2024, 0, 15, 8, 0, 0); // 2024-01-15 08:00:00Z
+    var WINDOW = 6 * 3600 * 1000;              // 6 hours
+    var MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+    function nginxDate(d) {
+      return pad2(d.getUTCDate()) + '/' + MONTHS[d.getUTCMonth()] + '/' + d.getUTCFullYear() +
+        ':' + pad2(d.getUTCHours()) + ':' + pad2(d.getUTCMinutes()) + ':' + pad2(d.getUTCSeconds()) + ' +0000';
+    }
+    function isoDate(d) {
+      return d.getUTCFullYear() + '-' + pad2(d.getUTCMonth() + 1) + '-' + pad2(d.getUTCDate()) +
+        'T' + pad2(d.getUTCHours()) + ':' + pad2(d.getUTCMinutes()) + ':' + pad2(d.getUTCSeconds()) + 'Z';
+    }
+    function hex(n) { var s = ''; for (var i = 0; i < n; i++) s += '0123456789abcdef'[randInt(0, 15)]; return s; }
+
+    var entries = [];
+
+    function add(app, labels, ts, line) {
+      entries.push({ app: app, labels: labels, ts: ts, line: line });
+    }
+
+    // --- nginx access logs: 87 lines ---
+    var N_PATHS = ['/api/users', '/api/orders', '/api/products', '/api/payments', '/api/search', '/health', '/login', '/static/app.js'];
+    var nginxLabels = { app: 'nginx', env: 'prod', region: 'us-east' };
+    var i;
+    for (i = 0; i < 87; i++) {
+      var ts = BASE + Math.floor(rnd() * WINDOW);
+      var d = new Date(ts);
+      var ip = '10.0.' + randInt(0, 3) + '.' + randInt(1, 254);
+      var method = weighted([['GET', 70], ['POST', 15], ['PUT', 6], ['DELETE', 5], ['HEAD', 4]]);
+      var path = pick(N_PATHS);
+      var status = weighted([[200, 60], [304, 8], [301, 3], [401, 5], [404, 10], [500, 6], [502, 4], [503, 4]]);
+      var bytes = randInt(20, 4800);
+      var line = ip + ' - - [' + nginxDate(d) + '] "' + method + ' ' + path + '" ' + status + ' ' + bytes;
+      add('nginx', nginxLabels, ts, line);
+    }
+
+    // --- payment-api JSON logs: 63 lines ---
+    var paymentLabels = { app: 'payment-api', env: 'prod' };
+    var PAY_MSG = {
+      error: ['payment timeout', 'gateway declined', 'insufficient funds', 'downstream 5xx', 'db connection failed'],
+      warn: ['retrying charge', 'slow downstream', 'rate limit approaching'],
+      info: ['payment captured', 'refund processed', 'charge authorized', 'webhook delivered']
+    };
+    for (i = 0; i < 63; i++) {
+      var ts2 = BASE + Math.floor(rnd() * WINDOW);
+      var level = weighted([['info', 55], ['warn', 20], ['error', 25]]);
+      var msg = pick(PAY_MSG[level]);
+      var duration = level === 'error' ? randInt(3000, 8000) : (level === 'warn' ? randInt(800, 3000) : randInt(20, 800));
+      var pstatus = level === 'error' ? pick([500, 502, 503]) : (level === 'warn' ? pick([200, 429]) : pick([200, 201]));
+      var obj = { level: level, msg: msg, traceID: hex(12), duration: duration, status: pstatus };
+      add('payment-api', paymentLabels, ts2, JSON.stringify(obj));
+    }
+
+    // --- worker logfmt logs: 50 lines ---
+    var workerLabels = { app: 'worker', env: 'staging' };
+    var WK_MSG = {
+      error: ['job failed', 'task panic', 'dead-letter queued'],
+      warn: ['retry scheduled', 'slow job', 'backpressure'],
+      info: ['job completed', 'job started', 'batch flushed']
+    };
+    for (i = 0; i < 50; i++) {
+      var ts3 = BASE + Math.floor(rnd() * WINDOW);
+      var d3 = new Date(ts3);
+      var wlevel = weighted([['info', 68], ['warn', 20], ['error', 12]]);
+      var wmsg = pick(WK_MSG[wlevel]);
+      var jobId = randInt(1, 240);
+      var wdur = wlevel === 'error' ? randInt(200, 900) : randInt(5, 400);
+      var wline = 'ts=' + isoDate(d3) + ' level=' + wlevel + ' msg="' + wmsg + '" job_id=' + jobId + ' duration=' + wdur + 'ms';
+      add('worker', workerLabels, ts3, wline);
+    }
+
+    // sort by time so results render in time order, like Loki
+    entries.sort(function (a, b) { return a.ts - b.ts; });
+
+    // unique label values per label name (for the selector builder)
+    var labelValues = { app: [], env: [], region: [] };
+    entries.forEach(function (e) {
+      Object.keys(e.labels).forEach(function (k) {
+        if (!labelValues[k]) labelValues[k] = [];
+        if (labelValues[k].indexOf(e.labels[k]) === -1) labelValues[k].push(e.labels[k]);
+      });
+    });
+
+    return { entries: entries, labelValues: labelValues, base: BASE, window: WINDOW };
+  })();
+
+  // ============================================================
+  // 2. LOGQL ENGINE — tokenizer + parser + evaluator
+  // ============================================================
+  var LogQL = (function () {
+
+    // ---------- regex helpers (RE2-ish: anchored for labels, free for lines) ----------
+    function anchored(pat) { return new RegExp('^(?:' + pat + ')$'); }
+    function freeRe(pat) { return new RegExp(pat); }
+
+    // ---------- tokenizer ----------
+    function isIdentStart(c) { return /[A-Za-z_]/.test(c); }
+    function isIdentChar(c) { return /[A-Za-z0-9_]/.test(c); }
+
+    function tokenize(s) {
+      var toks = [], i = 0, n = s.length;
+      while (i < n) {
+        var c = s[i];
+        if (/\s/.test(c)) { i++; continue; }
+        var two = s.substr(i, 2);
+        if (two === '|=') { toks.push({ t: 'lineop', v: '|=' }); i += 2; continue; }
+        if (two === '|~') { toks.push({ t: 'lineop', v: '|~' }); i += 2; continue; }
+        if (two === '!=') { toks.push({ t: 'op', v: '!=' }); i += 2; continue; }
+        if (two === '!~') { toks.push({ t: 'op', v: '!~' }); i += 2; continue; }
+        if (two === '=~') { toks.push({ t: 'op', v: '=~' }); i += 2; continue; }
+        if (two === '>=') { toks.push({ t: 'op', v: '>=' }); i += 2; continue; }
+        if (two === '<=') { toks.push({ t: 'op', v: '<=' }); i += 2; continue; }
+        if (two === '==') { toks.push({ t: 'op', v: '==' }); i += 2; continue; }
+        if (c === '=') { toks.push({ t: 'op', v: '=' }); i++; continue; }
+        if (c === '>') { toks.push({ t: 'op', v: '>' }); i++; continue; }
+        if (c === '<') { toks.push({ t: 'op', v: '<' }); i++; continue; }
+        if (c === '{') { toks.push({ t: '{' }); i++; continue; }
+        if (c === '}') { toks.push({ t: '}' }); i++; continue; }
+        if (c === '(') { toks.push({ t: '(' }); i++; continue; }
+        if (c === ')') { toks.push({ t: ')' }); i++; continue; }
+        if (c === '[') { toks.push({ t: '[' }); i++; continue; }
+        if (c === ']') { toks.push({ t: ']' }); i++; continue; }
+        if (c === ',') { toks.push({ t: ',' }); i++; continue; }
+        if (c === '|') { toks.push({ t: '|' }); i++; continue; }
+        if (c === '"' || c === '`') {
+          var q = c, j = i + 1, str = '';
+          while (j < n && s[j] !== q) {
+            if (s[j] === '\\' && q === '"' && j + 1 < n) { str += s[j + 1]; j += 2; }
+            else { str += s[j]; j++; }
+          }
+          if (j >= n) throw new Error('Unterminated string literal.');
+          toks.push({ t: 'str', v: str }); i = j + 1; continue;
+        }
+        if (/[0-9]/.test(c)) {
+          var k = i, num = '';
+          while (k < n && /[0-9.]/.test(s[k])) { num += s[k]; k++; }
+          var unit = '';
+          while (k < n && /[a-zµ]/.test(s[k])) { unit += s[k]; k++; }
+          if (unit) toks.push({ t: 'dur', v: num + unit, num: parseFloat(num), unit: unit });
+          else toks.push({ t: 'num', v: parseFloat(num) });
+          i = k; continue;
+        }
+        if (isIdentStart(c)) {
+          var p = i, id = '';
+          while (p < n && isIdentChar(s[p])) { id += s[p]; p++; }
+          toks.push({ t: 'ident', v: id }); i = p; continue;
+        }
+        throw new Error('Unexpected character "' + c + '".');
+      }
+      return toks;
+    }
+
+    // ---------- parser ----------
+    var RANGE_FUNCS = { rate: 1, count_over_time: 1, bytes_rate: 1, bytes_over_time: 1, sum_over_time: 1, avg_over_time: 1, max_over_time: 1, min_over_time: 1 };
+    var AGG_FUNCS = { sum: 1, avg: 1, min: 1, max: 1, count: 1 };
+    var PARSER_KW = { json: 1, logfmt: 1, pattern: 1, regexp: 1, unpack: 1 };
+    var UNSUP_FUNC = {
+      topk: 'returns only the top-k series by value',
+      bottomk: 'returns only the bottom-k series by value',
+      quantile_over_time: 'computes a quantile of unwrapped values directly',
+      stddev: 'computes the standard deviation across series',
+      stdvar: 'computes the standard variance across series',
+      absent_over_time: 'returns 1 when no lines match (useful for "is it silent?" alerts)',
+      first_over_time: 'returns the first unwrapped value in each window',
+      last_over_time: 'returns the last unwrapped value in each window'
+    };
+
+    function Parser(toks) { this.toks = toks; this.pos = 0; }
+    Parser.prototype.peek = function () { return this.toks[this.pos] || null; };
+    Parser.prototype.next = function () { return this.toks[this.pos++] || null; };
+    Parser.prototype.expect = function (t) {
+      var tok = this.next();
+      if (!tok || tok.t !== t) throw new Error('Expected "' + t + '" but ' + (tok ? 'got "' + (tok.v != null ? tok.v : tok.t) + '"' : 'reached end of query') + '.');
+      return tok;
+    };
+    function unsup(msg) { var e = new Error(msg); e.unsupported = true; throw e; }
+
+    Parser.prototype.parseQuery = function () {
+      var t = this.peek();
+      if (!t) throw new Error('Empty query.');
+      if (t.t === '{') {
+        var q = { kind: 'log', selector: this.parseSelector(), pipeline: this.parsePipeline() };
+        if (this.peek()) throw new Error('Unexpected trailing input near "' + (this.peek().v != null ? this.peek().v : this.peek().t) + '".');
+        return q;
+      }
+      if (t.t === 'ident') {
+        var m = this.parseMetricExpr();
+        if (this.peek()) throw new Error('Unexpected trailing input near "' + (this.peek().v != null ? this.peek().v : this.peek().t) + '".');
+        return { kind: 'metric', expr: m };
+      }
+      throw new Error('A query must start with a stream selector "{...}" or a metric function like rate(...).');
+    };
+
+    Parser.prototype.parseSelector = function () {
+      this.expect('{');
+      var matchers = [];
+      if (this.peek() && this.peek().t !== '}') {
+        for (;;) {
+          var label = this.expect('ident').v;
+          var op = this.next();
+          if (!op || op.t !== 'op' || ['=', '!=', '=~', '!~'].indexOf(op.v) === -1)
+            throw new Error('Selector operator must be =, !=, =~ or !~ (near label "' + label + '").');
+          var val = this.expect('str').v;
+          matchers.push({ label: label, op: op.v, value: val });
+          if (this.peek() && this.peek().t === ',') { this.next(); continue; }
+          break;
+        }
+      }
+      this.expect('}');
+      return matchers;
+    };
+
+    // parse pipeline stages until a boundary token ( ] ) end
+    Parser.prototype.parsePipeline = function () {
+      var stages = [];
+      for (;;) {
+        var t = this.peek();
+        if (!t || t.t === ']' || t.t === ')') break;
+        if (t.t === 'lineop') { // |= or |~
+          this.next();
+          var s = this.expect('str').v;
+          stages.push({ kind: 'line', op: t.v, match: s });
+          continue;
+        }
+        if (t.t === 'op' && (t.v === '!=' || t.v === '!~')) { // line filter not-contains / not-regex
+          this.next();
+          var s2 = this.expect('str').v;
+          stages.push({ kind: 'line', op: t.v, match: s2 });
+          continue;
+        }
+        if (t.t === '|') {
+          this.next();
+          var nt = this.peek();
+          if (!nt) throw new Error('Expected a parser or label filter after "|".');
+          if (nt.t === 'ident' && PARSER_KW[nt.v]) {
+            this.next();
+            if (nt.v === 'regexp' || nt.v === 'unpack')
+              unsup('The `| ' + nt.v + '` parser is not simulated in this playground. In real Loki it would extract fields ' + (nt.v === 'unpack' ? 'from a packed JSON envelope produced by Promtail.' : 'using a Go RE2 regular expression with named capture groups.'));
+            if (nt.v === 'pattern') {
+              var pat = null;
+              if (this.peek() && this.peek().t === 'str') pat = this.next().v;
+              else throw new Error('The | pattern parser needs a pattern string, e.g. | pattern "<ip> - - <_>".');
+              stages.push({ kind: 'parser', parser: 'pattern', pattern: pat });
+            } else {
+              stages.push({ kind: 'parser', parser: nt.v });
+            }
+            continue;
+          }
+          if (nt.t === 'ident' && nt.v === 'unwrap') {
+            this.next();
+            var f = this.expect('ident').v;
+            stages.push({ kind: 'unwrap', field: f });
+            continue;
+          }
+          if (nt.t === 'ident' && (nt.v === 'line_format' || nt.v === 'label_format' || nt.v === 'decolorize' || nt.v === 'drop' || nt.v === 'keep')) {
+            unsup('The `| ' + nt.v + '` stage is not simulated in this playground. In real Loki it would ' +
+              (nt.v === 'line_format' ? 'rewrite each log line using a Go template.' :
+                nt.v === 'label_format' ? 'rename or template extracted labels.' :
+                  nt.v === 'decolorize' ? 'strip ANSI color codes from the line.' :
+                    nt.v === 'drop' ? 'drop matching labels from the result.' :
+                      'keep only the listed labels.'));
+          }
+          if (nt.t === 'ident') { // label filter:  field op value
+            var field = this.next().v;
+            var opTok = this.next();
+            if (!opTok || opTok.t !== 'op') throw new Error('Expected a comparison operator after "| ' + field + '".');
+            var valTok = this.next();
+            if (!valTok || (valTok.t !== 'str' && valTok.t !== 'num' && valTok.t !== 'dur' && valTok.t !== 'ident'))
+              throw new Error('Expected a value after "| ' + field + ' ' + opTok.v + '".');
+            stages.push({ kind: 'labelfilter', field: field, op: opTok.v, valTok: valTok });
+            continue;
+          }
+          throw new Error('Unrecognised pipeline stage after "|".');
+        }
+        // anything else is unexpected here
+        break;
+      }
+      return stages;
+    };
+
+    Parser.prototype.parseGrouping = function () {
+      var mod = this.next().v; // by | without
+      this.expect('(');
+      var labels = [];
+      if (this.peek() && this.peek().t !== ')') {
+        for (;;) {
+          labels.push(this.expect('ident').v);
+          if (this.peek() && this.peek().t === ',') { this.next(); continue; }
+          break;
+        }
+      }
+      this.expect(')');
+      return { mod: mod, labels: labels };
+    };
+
+    Parser.prototype.parseMetricExpr = function () {
+      var fnTok = this.expect('ident');
+      var fname = fnTok.v;
+
+      if (AGG_FUNCS[fname]) {
+        var grouping = null;
+        var pk = this.peek();
+        if (pk && pk.t === 'ident' && (pk.v === 'by' || pk.v === 'without')) grouping = this.parseGrouping();
+        this.expect('(');
+        var inner = this.parseMetricExpr();
+        this.expect(')');
+        if (!grouping) {
+          var pk2 = this.peek();
+          if (pk2 && pk2.t === 'ident' && (pk2.v === 'by' || pk2.v === 'without')) grouping = this.parseGrouping();
+        }
+        return { op: 'agg', func: fname, by: grouping, inner: inner };
+      }
+
+      if (fname === 'histogram_quantile') {
+        this.expect('(');
+        var qTok = this.next();
+        if (!qTok || qTok.t !== 'num') throw new Error('histogram_quantile expects a numeric quantile first, e.g. histogram_quantile(0.95, ...).');
+        this.expect(',');
+        var innerQ = this.parseMetricExpr();
+        this.expect(')');
+        return { op: 'quantile', q: qTok.v, inner: innerQ };
+      }
+
+      if (RANGE_FUNCS[fname]) {
+        this.expect('(');
+        var sel = this.parseSelector();
+        var pipe = this.parsePipeline();
+        this.expect('[');
+        var rng = this.next();
+        if (!rng || rng.t !== 'dur') throw new Error('Expected a range duration like [5m] for ' + fname + '().');
+        this.expect(']');
+        this.expect(')');
+        return { op: 'range', func: fname, selector: sel, pipeline: pipe, range: rng };
+      }
+
+      if (UNSUP_FUNC[fname]) unsup('The function `' + fname + '()` is not simulated in this playground. In real Loki it ' + UNSUP_FUNC[fname] + '.');
+      throw new Error('Unknown function "' + fname + '".');
+    };
+
+    // ---------- value helpers ----------
+    function numOf(v) { // leading numeric value of a string/number, e.g. "128ms" -> 128
+      if (typeof v === 'number') return v;
+      var m = /-?[0-9]+(\.[0-9]+)?/.exec(String(v));
+      return m ? parseFloat(m[0]) : NaN;
+    }
+    function tokValStr(tok) { return tok.t === 'str' || tok.t === 'ident' ? tok.v : String(tok.v); }
+    function tokValNum(tok) { return tok.t === 'num' ? tok.v : (tok.t === 'dur' ? tok.num : numOf(tok.v)); }
+
+    // ---------- matchers / filters ----------
+    function matchSelector(labels, matchers) {
+      for (var i = 0; i < matchers.length; i++) {
+        var m = matchers[i], v = labels[m.label] != null ? labels[m.label] : '';
+        if (m.op === '=' && v !== m.value) return false;
+        if (m.op === '!=' && v === m.value) return false;
+        if (m.op === '=~' && !anchored(m.value).test(v)) return false;
+        if (m.op === '!~' && anchored(m.value).test(v)) return false;
+      }
+      return true;
+    }
+    function lineMatch(line, op, m) {
+      if (op === '|=') return line.indexOf(m) >= 0;
+      if (op === '!=') return line.indexOf(m) < 0;
+      if (op === '|~') return freeRe(m).test(line);
+      if (op === '!~') return !freeRe(m).test(line);
+      return true;
+    }
+    function fieldValue(row, field) {
+      if (row.fields && row.fields[field] != null) return row.fields[field];
+      if (row.labels && row.labels[field] != null) return row.labels[field];
+      return undefined;
+    }
+    function labelFilterMatch(row, stage) {
+      var raw = fieldValue(row, stage.field);
+      var op = stage.op, tok = stage.valTok;
+      if (op === '=' || op === '!=' || op === '=~' || op === '!~') {
+        var sv = raw == null ? '' : String(raw);
+        var want = tokValStr(tok);
+        if (op === '=') return sv === want;
+        if (op === '!=') return sv !== want;
+        if (op === '=~') return anchored(want).test(sv);
+        if (op === '!~') return !anchored(want).test(sv);
+      }
+      // numeric ops: > < >= <= ==
+      if (raw == null) return false;
+      var lv = numOf(raw), rv = tokValNum(tok);
+      if (isNaN(lv) || isNaN(rv)) return false;
+      if (op === '>') return lv > rv;
+      if (op === '<') return lv < rv;
+      if (op === '>=') return lv >= rv;
+      if (op === '<=') return lv <= rv;
+      if (op === '==') return lv === rv;
+      return false;
+    }
+
+    // ---------- parsers ----------
+    function applyJson(row) {
+      try {
+        var obj = JSON.parse(row.line);
+        if (obj && typeof obj === 'object') flatten(obj, '', row.fields);
+      } catch (e) { /* unparsable line -> no fields added (Loki sets __error__) */ }
+    }
+    function flatten(obj, prefix, out) {
+      Object.keys(obj).forEach(function (k) {
+        var key = prefix ? prefix + '_' + k : k;
+        var val = obj[k];
+        if (val && typeof val === 'object' && !Array.isArray(val)) flatten(val, key, out);
+        else out[key] = Array.isArray(val) ? JSON.stringify(val) : String(val);
+      });
+    }
+    function applyLogfmt(row) {
+      var re = /([A-Za-z_][A-Za-z0-9_.]*)=("(?:[^"\\]|\\.)*"|[^\s]+)/g, m;
+      while ((m = re.exec(row.line))) {
+        var key = m[1], val = m[2];
+        if (val.charAt(0) === '"') val = val.slice(1, -1).replace(/\\"/g, '"');
+        row.fields[key] = val;
+      }
+    }
+    function patternToRegex(pat) {
+      // build an anchored regex; <name> -> capture, <_> -> skip
+      var out = '^', names = [], i = 0;
+      while (i < pat.length) {
+        if (pat[i] === '<') {
+          var close = pat.indexOf('>', i);
+          if (close === -1) { out += '<'; i++; continue; }
+          var name = pat.slice(i + 1, close);
+          names.push(name === '_' ? null : name);
+          out += '(.+?)';
+          i = close + 1;
+        } else {
+          out += pat[i].replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          i++;
+        }
+      }
+      out += '$';
+      return { re: new RegExp(out), names: names };
+    }
+    function applyPattern(row, stage) {
+      if (!stage._compiled) stage._compiled = patternToRegex(stage.pattern);
+      var c = stage._compiled, m = c.re.exec(row.line);
+      if (!m) return;
+      for (var i = 0; i < c.names.length; i++) {
+        if (c.names[i]) row.fields[c.names[i]] = m[i + 1];
+      }
+    }
+
+    function stageLabel(stage) {
+      if (stage.kind === 'line') return stage.op + ' "' + stage.match + '"';
+      if (stage.kind === 'parser') return '| ' + stage.parser + (stage.pattern ? ' "' + stage.pattern + '"' : '');
+      if (stage.kind === 'unwrap') return '| unwrap ' + stage.field;
+      if (stage.kind === 'labelfilter') return '| ' + stage.field + ' ' + stage.op + ' ' + tokValStr(stage.valTok);
+      return '?';
+    }
+
+    // ---------- evaluate a log query ----------
+    function evalLog(matchers, pipeline) {
+      var base = [];
+      DATA.entries.forEach(function (e) {
+        if (matchSelector(e.labels, matchers)) base.push({ ref: e, line: e.line, labels: e.labels, ts: e.ts, fields: {} });
+      });
+      var streamSet = {};
+      base.forEach(function (r) { streamSet[streamKey(r.labels)] = true; });
+
+      var cur = base, scanned = 0, unwrapField = null;
+      var stageCounts = [];
+      pipeline.forEach(function (stage) {
+        if (stage.kind === 'line') {
+          scanned += cur.length;
+          cur = cur.filter(function (r) { return lineMatch(r.line, stage.op, stage.match); });
+          stageCounts.push({ label: stageLabel(stage), count: cur.length, kind: 'line' });
+        } else if (stage.kind === 'parser') {
+          cur.forEach(function (r) {
+            if (stage.parser === 'json') applyJson(r);
+            else if (stage.parser === 'logfmt') applyLogfmt(r);
+            else if (stage.parser === 'pattern') applyPattern(r, stage);
+          });
+          stageCounts.push({ label: stageLabel(stage), count: cur.length, kind: 'parser' });
+        } else if (stage.kind === 'labelfilter') {
+          cur = cur.filter(function (r) { return labelFilterMatch(r, stage); });
+          stageCounts.push({ label: stageLabel(stage), count: cur.length, kind: 'labelfilter' });
+        } else if (stage.kind === 'unwrap') {
+          unwrapField = stage.field;
+          stageCounts.push({ label: stageLabel(stage), count: cur.length, kind: 'unwrap' });
+        }
+      });
+
+      return {
+        base: base, matched: cur, streams: Object.keys(streamSet).length,
+        scanned: scanned, stageCounts: stageCounts, unwrapField: unwrapField
+      };
+    }
+
+    function streamKey(labels) {
+      return '{' + Object.keys(labels).sort().map(function (k) { return k + '="' + labels[k] + '"'; }).join(', ') + '}';
+    }
+
+    // ---------- evaluate a metric query ----------
+    function collect(node, acc) {
+      if (node.op === 'range') { acc.range = node; return acc; }
+      if (node.op === 'agg') { collect(node.inner, acc); acc.agg = { func: node.func, by: node.by }; return acc; }
+      if (node.op === 'quantile') { collect(node.inner, acc); acc.quantile = node.q; return acc; }
+      throw new Error('Unsupported metric structure.');
+    }
+
+    function quantile(sortedAsc, q) {
+      if (!sortedAsc.length) return null;
+      var pos = q * (sortedAsc.length - 1);
+      var lo = Math.floor(pos), hi = Math.ceil(pos);
+      if (lo === hi) return sortedAsc[lo];
+      return sortedAsc[lo] + (sortedAsc[hi] - sortedAsc[lo]) * (pos - lo);
+    }
+
+    function evalMetric(ast) {
+      var acc = collect(ast.expr, {});
+      var rangeNode = acc.range;
+      if (!rangeNode) throw new Error('Metric query has no range vector (e.g. rate({...}[5m])).');
+
+      var fname = rangeNode.func;
+      var needsUnwrap = (fname === 'sum_over_time' || fname === 'avg_over_time' || fname === 'max_over_time' || fname === 'min_over_time');
+
+      var logRes = evalLog(rangeNode.selector, rangeNode.pipeline);
+      var rows = logRes.matched;
+
+      if ((needsUnwrap || acc.quantile != null) && !logRes.unwrapField)
+        throw new Error('This metric needs "| unwrap <field>" to turn a log field into numbers.');
+
+      // time buckets across the 6h window; step = range, clamped to <= 72 points
+      var rangeMs = durMs(rangeNode.range);
+      var stepMs = Math.max(rangeMs, Math.ceil(DATA.window / 72));
+      var nBuckets = Math.max(1, Math.round(DATA.window / stepMs));
+      var stepSec = stepMs / 1000;
+
+      // grouping
+      var byLabels = acc.agg && acc.agg.by ? acc.agg.by.labels : null;
+      var useBy = byLabels && byLabels.length && byLabels[0] !== 'le';
+
+      // bucket helper
+      function bucketIndex(ts) { var idx = Math.floor((ts - DATA.base) / stepMs); return idx < 0 ? 0 : (idx >= nBuckets ? nBuckets - 1 : idx); }
+      function emptySeries() { var a = []; for (var i = 0; i < nBuckets; i++) a.push(0); return a; }
+
+      var chartType = (fname === 'count_over_time' || fname === 'bytes_over_time') ? 'bar' : 'line';
+      var labelTimes = [];
+      for (var b = 0; b < nBuckets; b++) { var d = new Date(DATA.base + b * stepMs); labelTimes.push(pad2(d.getUTCHours()) + ':' + pad2(d.getUTCMinutes())); }
+
+      var series = [];
+
+      // histogram_quantile path: p50/p95/p99 of unwrapped values per bucket
+      if (acc.quantile != null) {
+        var qs = [{ name: 'p50', q: 0.5, color: C.green }, { name: 'p95', q: 0.95, color: C.blue }, { name: 'p99', q: 0.99, color: C.orange }];
+        var perBucket = []; for (var i2 = 0; i2 < nBuckets; i2++) perBucket.push([]);
+        rows.forEach(function (r) { var v = numOf(fieldValue(r, logRes.unwrapField)); if (!isNaN(v)) perBucket[bucketIndex(r.ts)].push(v); });
+        perBucket.forEach(function (arr) { arr.sort(function (a, b) { return a - b; }); });
+        qs.forEach(function (qd) {
+          series.push({ label: qd.name, color: qd.color, data: perBucket.map(function (arr) { var v = quantile(arr, qd.q); return v == null ? null : Math.round(v); }) });
+        });
+        return { type: 'metric', chartType: 'line', labels: labelTimes, series: series, unit: 'duration (ms)', logRes: logRes, acc: acc, rangeNode: rangeNode, stepSec: stepSec };
+      }
+
+      // grouped or single
+      function valueFor(rowsArr) {
+        var arr = emptySeries();
+        if (needsUnwrap) {
+          var sums = emptySeries(), counts = emptySeries(), mins = [], maxs = [];
+          for (var i = 0; i < nBuckets; i++) { mins.push(null); maxs.push(null); }
+          rowsArr.forEach(function (r) {
+            var bi = bucketIndex(r.ts), v = numOf(fieldValue(r, logRes.unwrapField));
+            if (isNaN(v)) return;
+            sums[bi] += v; counts[bi]++;
+            if (mins[bi] === null || v < mins[bi]) mins[bi] = v;
+            if (maxs[bi] === null || v > maxs[bi]) maxs[bi] = v;
+          });
+          for (var j = 0; j < nBuckets; j++) {
+            if (fname === 'sum_over_time') arr[j] = sums[j];
+            else if (fname === 'avg_over_time') arr[j] = counts[j] ? +(sums[j] / counts[j]).toFixed(1) : 0;
+            else if (fname === 'max_over_time') arr[j] = maxs[j] || 0;
+            else if (fname === 'min_over_time') arr[j] = mins[j] || 0;
+          }
+        } else {
+          rowsArr.forEach(function (r) {
+            var bi = bucketIndex(r.ts);
+            if (fname === 'rate' || fname === 'count_over_time') arr[bi] += 1;
+            else if (fname === 'bytes_rate' || fname === 'bytes_over_time') arr[bi] += r.line.length;
+          });
+          if (fname === 'rate' || fname === 'bytes_rate') {
+            for (var k = 0; k < nBuckets; k++) arr[k] = +(arr[k] / stepSec).toFixed(fname === 'rate' ? 3 : 1);
+          }
+        }
+        return arr;
+      }
+
+      var palette = [C.blue, C.purple, C.orange, C.green, C.warn];
+      if (useBy) {
+        var groups = {};
+        rows.forEach(function (r) {
+          var key = byLabels.map(function (l) { return fieldValue(r, l) != null ? fieldValue(r, l) : ''; }).join(',');
+          (groups[key] = groups[key] || []).push(r);
+        });
+        var gi = 0;
+        Object.keys(groups).sort().forEach(function (key) {
+          series.push({ label: byLabels.join(',') + '=' + key, color: palette[gi % palette.length], data: valueFor(groups[key]) });
+          gi++;
+        });
+        if (!series.length) series.push({ label: 'no data', color: C.blue, data: emptySeries() });
+      } else {
+        var lbl = acc.agg ? acc.agg.func + ' ' + fname : fname;
+        series.push({ label: lbl, color: C.blue, data: valueFor(rows) });
+      }
+
+      var unit = (fname === 'rate' || fname === 'count_over_time') ? 'lines' + (fname === 'rate' ? '/s' : '/' + rangeNode.range.v) :
+        (fname === 'bytes_rate' ? 'bytes/s' : fname === 'bytes_over_time' ? 'bytes' : 'value');
+
+      return { type: 'metric', chartType: chartType, labels: labelTimes, series: series, unit: unit, logRes: logRes, acc: acc, rangeNode: rangeNode, stepSec: stepSec };
+    }
+
+    function durMs(tok) {
+      var n = tok.num, u = tok.unit;
+      if (u === 'ms') return n;
+      if (u === 's') return n * 1000;
+      if (u === 'm') return n * 60000;
+      if (u === 'h') return n * 3600000;
+      if (u === 'd') return n * 86400000;
+      if (u === 'w') return n * 604800000;
+      return n * 60000;
+    }
+
+    // ---------- public run ----------
+    function run(qstr) {
+      qstr = (qstr || '').trim();
+      if (!qstr) return { ok: false, error: 'Empty query — start with a stream selector like {app="nginx"}.' };
+      var toks;
+      try { toks = tokenize(qstr); } catch (e) { return { ok: false, error: e.message }; }
+      var parser = new Parser(toks), ast;
+      try { ast = parser.parseQuery(); }
+      catch (e) { return { ok: false, error: e.message, unsupported: !!e.unsupported }; }
+      if (ast.kind === 'log') {
+        var r = evalLog(ast.selector, ast.pipeline);
+        return { ok: true, type: 'log', ast: ast, base: r.base, matched: r.matched, streams: r.streams, scanned: r.scanned, stageCounts: r.stageCounts };
+      }
+      try { var m = evalMetric(ast); m.ok = true; m.ast = ast; return m; }
+      catch (e) { return { ok: false, error: e.message, unsupported: !!e.unsupported, type: 'metric' }; }
+    }
+
+    return {
+      run: run, evalLog: evalLog,
+      _tokenize: tokenize, _Parser: Parser,
+      streamKey: streamKey, stageLabel: stageLabel, durMs: durMs
+    };
+  })();
+
+  // ============================================================
+  // shared rendering helpers
+  // ============================================================
+  function renderResults(container, rows, opts) {
+    opts = opts || {};
+    var max = opts.max || 40;
+    if (!rows.length) {
+      container.className = 'results empty';
+      container.textContent = opts.emptyMsg || 'No lines matched.';
+      return;
+    }
+    container.className = 'results';
+    var shown = rows.slice(0, max);
+    var html = shown.map(function (r) {
+      var d = new Date(r.ts);
+      var time = pad2(d.getUTCHours()) + ':' + pad2(d.getUTCMinutes()) + ':' + pad2(d.getUTCSeconds());
+      var body = opts.terms ? highlightLine(r.line, opts.terms) : esc(r.line);
+      var lbl = r.labels ? '{app="' + r.labels.app + '"}' : '';
+      return '<div class="log-line"><span class="ll-time">' + time + '</span> <span class="ll-lbl">' + esc(lbl) + '</span> ' + body + '</div>';
+    }).join('');
+    if (rows.length > max) html += '<div class="results-note">Showing first ' + max + ' of ' + rows.length + ' matching lines.</div>';
+    container.innerHTML = html;
+  }
+
+  function highlightLine(raw, terms) {
+    var ranges = [];
+    terms.forEach(function (term) {
+      if (!term.val) return;
+      if (term.type === 'lit') {
+        var idx = 0, p;
+        while ((p = raw.indexOf(term.val, idx)) >= 0) { ranges.push([p, p + term.val.length]); idx = p + term.val.length; }
+      } else {
+        try {
+          var re = new RegExp(term.val, 'g'), m;
+          while ((m = re.exec(raw))) {
+            if (m[0] === '') { re.lastIndex++; continue; }
+            ranges.push([m.index, m.index + m[0].length]);
+          }
+        } catch (e) { /* ignore bad regex */ }
+      }
+    });
+    if (!ranges.length) return esc(raw);
+    ranges.sort(function (a, b) { return a[0] - b[0]; });
+    var merged = [ranges[0]];
+    for (var i = 1; i < ranges.length; i++) {
+      var last = merged[merged.length - 1];
+      if (ranges[i][0] <= last[1]) last[1] = Math.max(last[1], ranges[i][1]);
+      else merged.push(ranges[i]);
+    }
+    var out = '', cursor = 0;
+    merged.forEach(function (r) {
+      out += esc(raw.slice(cursor, r[0]));
+      out += '<span class="hl-match">' + esc(raw.slice(r[0], r[1])) + '</span>';
+      cursor = r[1];
+    });
+    out += esc(raw.slice(cursor));
+    return out;
+  }
+
+  // Chart.js theming (once)
+  if (window.Chart) {
+    Chart.defaults.color = C.textSecondary;
+    Chart.defaults.borderColor = C.border;
+    Chart.defaults.font.family = "'JetBrains Mono', monospace";
+    Chart.defaults.font.size = 10;
+  }
+  function chartAnim() { return RM || S.isMobile() ? 0 : 600; }
+
+  // ============================================================
+  // 3. SECTION A — visual stream-selector builder
+  // ============================================================
+  (function () {
+    var builder = el('sel-builder');
+    if (!builder) return;
+    var LV = DATA.labelValues;
+    // state: per label -> { op, values:[] }
+    var state = {};
+    Object.keys(LV).forEach(function (k) { state[k] = { op: '=', values: [] }; });
+
+    var OPS = ['=', '!=', '=~', '!~'];
+
+    function render() {
+      var html = '';
+      Object.keys(LV).forEach(function (label) {
+        var st = state[label];
+        html += '<div class="lbl-group">';
+        html += '<div class="lbl-name">' + esc(label) + '</div>';
+        html += '<div class="op-toggle" role="group" aria-label="operator for ' + esc(label) + '">';
+        OPS.forEach(function (op) {
+          html += '<button class="op-btn" data-label="' + esc(label) + '" data-op="' + esc(op) + '" aria-pressed="' + (st.op === op) + '">' + esc(op) + '</button>';
+        });
+        html += '</div><div>';
+        LV[label].forEach(function (val) {
+          var on = st.values.indexOf(val) !== -1;
+          html += '<span class="chip clickable blue' + (on ? ' selected' : '') + '" role="button" tabindex="0" data-label="' + esc(label) + '" data-val="' + esc(val) + '">' + esc(val) + '</span>';
+        });
+        html += '</div></div>';
+      });
+      builder.innerHTML = html;
+    }
+
+    function buildSelector() {
+      var parts = [];
+      Object.keys(state).forEach(function (label) {
+        var st = state[label];
+        if (!st.values.length) return;
+        if (st.op === '=' || st.op === '!=') {
+          parts.push(label + st.op + '"' + st.values[0] + '"');
+        } else { // regex: alternation
+          parts.push(label + st.op + '"' + st.values.join('|') + '"');
+        }
+      });
+      return '{' + parts.join(', ') + '}';
+    }
+
+    function update() {
+      var sel = buildSelector();
+      el('sel-output').textContent = sel;
+      var anySelected = Object.keys(state).some(function (k) { return state[k].values.length; });
+      if (!anySelected) {
+        el('sel-streams').textContent = 'Selected streams: 0';
+        el('sel-lines').textContent = 'Log lines in range: 0';
+        var rc = el('sel-results'); rc.className = 'results empty'; rc.textContent = 'Click a chip to select streams.';
+        return;
+      }
+      var res = LogQL.run(sel);
+      if (!res.ok) {
+        el('sel-streams').textContent = 'Selected streams: —';
+        el('sel-lines').textContent = res.error;
+        return;
+      }
+      el('sel-streams').textContent = 'Selected streams: ' + res.streams;
+      el('sel-lines').textContent = 'Log lines in range: ' + res.matched.length;
+      renderResults(el('sel-results'), res.matched, { max: 30, emptyMsg: 'No lines match this selector.' });
+    }
+
+    builder.addEventListener('click', function (e) {
+      var opBtn = e.target.closest ? e.target.closest('.op-btn') : null;
+      if (opBtn) {
+        var lab = opBtn.getAttribute('data-label'), op = opBtn.getAttribute('data-op');
+        var st = state[lab];
+        // switching from regex to exact keeps only first value
+        if ((op === '=' || op === '!=') && st.values.length > 1) st.values = st.values.slice(0, 1);
+        st.op = op;
+        render(); update();
+        return;
+      }
+      var chip = e.target.closest ? e.target.closest('.chip') : null;
+      if (chip) { toggleChip(chip); }
+    });
+    builder.addEventListener('keydown', function (e) {
+      if ((e.key === 'Enter' || e.key === ' ') && e.target.classList && e.target.classList.contains('chip')) {
+        e.preventDefault(); toggleChip(e.target);
+      }
+    });
+    function toggleChip(chip) {
+      var lab = chip.getAttribute('data-label'), val = chip.getAttribute('data-val');
+      var st = state[lab], idx = st.values.indexOf(val);
+      if (idx !== -1) st.values.splice(idx, 1);
+      else {
+        if (st.op === '=' || st.op === '!=') st.values = [val]; // single value for exact ops
+        else st.values.push(val);
+      }
+      render(); update();
+    }
+
+    render();
+    // start with a friendly default
+    state.app.values = ['nginx'];
+    render(); update();
+  })();
+
+  // ============================================================
+  // 4. SECTION B — line-filter funnel
+  // ============================================================
+  (function () {
+    var chipsBox = el('funnel-chips'), funnel = el('funnel');
+    if (!funnel) return;
+    var BASE = '{app="nginx"}';
+    var FILTERS = [
+      { id: 'f500', label: '|= "500"', stage: '|= "500"' },
+      { id: 'fno200', label: '!= "200"', stage: '!= "200"' },
+      { id: 'f5xx', label: '|~ "5[0-9]{2}"', stage: '|~ "5[0-9]{2}"' },
+      { id: 'fnoget', label: '!~ "GET|HEAD"', stage: '!~ "GET|HEAD"' },
+      { id: 'fpost', label: '|= "POST"', stage: '|= "POST"' }
+    ];
+    var active = ['f5xx']; // a sensible starting chain
+
+    function renderChips() {
+      chipsBox.innerHTML = FILTERS.map(function (f) {
+        var on = active.indexOf(f.id) !== -1;
+        return '<button class="chip clickable blue' + (on ? ' selected' : '') + '" data-id="' + f.id + '">' + (on ? '✓ ' : '+ ') + esc(f.label) + '</button>';
+      }).join('');
+    }
+
+    function chosenStages() {
+      return active.map(function (id) {
+        for (var i = 0; i < FILTERS.length; i++) if (FILTERS[i].id === id) return FILTERS[i].stage;
+        return '';
+      });
+    }
+
+    function render() {
+      var stages = chosenStages();
+      var query = BASE + (stages.length ? ' ' + stages.join(' ') : '');
+      var res = LogQL.run(query);
+      var rows = [{ label: BASE, count: res.ok ? res.base.length : 0, base: true }];
+      if (res.ok) res.stageCounts.forEach(function (sc) { rows.push({ label: sc.label, count: sc.count }); });
+      var maxCount = rows[0].count || 1;
+
+      funnel.innerHTML = rows.map(function (r, i) {
+        var pct = Math.max(2, Math.round((r.count / maxCount) * 100));
+        var drop = i > 0 ? (rows[i - 1].count - r.count) : 0;
+        var dropStr = i > 0 ? '<span class="drop"> (−' + drop + ')</span>' : '';
+        return '<div class="funnel-stage">' +
+          '<div class="fs-label">' + esc(r.label) + '</div>' +
+          '<div class="funnel-track"><div class="funnel-bar' + (r.base ? ' base' : '') + '" data-pct="' + pct + '"></div></div>' +
+          '<div class="funnel-count">' + r.count + ' lines' + dropStr + '</div>' +
+          '</div>';
+      }).join('');
+
+      // animate widths in (after layout)
+      var bars = funnel.querySelectorAll('.funnel-bar');
+      if (RM) { bars.forEach(function (b) { b.style.width = b.getAttribute('data-pct') + '%'; }); }
+      else { requestAnimationFrame(function () { bars.forEach(function (b) { b.style.width = b.getAttribute('data-pct') + '%'; }); }); }
+    }
+
+    chipsBox.addEventListener('click', function (e) {
+      var btn = e.target.closest ? e.target.closest('.chip') : null;
+      if (!btn) return;
+      var id = btn.getAttribute('data-id'), idx = active.indexOf(id);
+      if (idx !== -1) active.splice(idx, 1); else active.push(id);
+      renderChips(); render();
+    });
+
+    renderChips();
+    S.onVisible('#sec-b', { enter: function () { render(); }, once: true });
+  })();
+
+  // ============================================================
+  // 5. SECTION C — parser dissection
+  // ============================================================
+  (function () {
+    var DEMOS = {
+      json: {
+        desc: 'payment-api line (JSON) — | json',
+        raw: '{"level":"error","msg":"payment timeout","traceID":"abc123","duration":5012,"status":500}',
+        parser: 'json',
+        post: 'Now you can filter on extracted fields: <b>| duration &gt; 5000</b> keeps slow requests, <b>| level = "error"</b> keeps errors.'
+      },
+      logfmt: {
+        desc: 'worker line (logfmt) — | logfmt',
+        raw: 'ts=2024-01-15T10:30:00Z level=info msg="job completed" job_id=42 duration=128ms',
+        parser: 'logfmt',
+        post: 'Then: <b>| duration &gt; 100</b> keeps slow jobs (the "128ms" value compares on its leading number 128).'
+      },
+      pattern: {
+        desc: 'nginx line — | pattern "&lt;ip&gt; - - [&lt;_&gt;] \\"&lt;method&gt; &lt;path&gt;\\" &lt;status&gt; &lt;bytes&gt;"',
+        raw: '10.0.1.5 - - [15/Jan/2024:10:30:01 +0000] "GET /api/users" 200 45',
+        parser: 'pattern',
+        pattern: '<ip> - - [<_>] "<method> <path>" <status> <bytes>',
+        post: 'Then: <b>| status = "404"</b> or <b>| method = "POST"</b> filter on the extracted fields.'
+      }
+    };
+    var current = 'json';
+    var tabs = el('parser-tabs');
+    if (!tabs) return;
+
+    function showTab(which) {
+      current = which;
+      tabs.querySelectorAll('.parser-tab').forEach(function (t) {
+        t.setAttribute('aria-selected', String(t.getAttribute('data-parser') === which));
+      });
+      var d = DEMOS[which];
+      el('parser-desc').innerHTML = d.desc;
+      el('parser-raw').textContent = d.raw;
+      el('parser-fields').innerHTML = '';
+      el('parser-post').innerHTML = '';
+    }
+
+    function runParse() {
+      var d = DEMOS[current];
+      var row = { line: d.raw, labels: {}, fields: {} };
+      // evaluate the parser by running a tiny query through the engine's logic via a fake pipeline
+      if (d.parser === 'json') { tryJson(row); }
+      else if (d.parser === 'logfmt') { tryLogfmt(row); }
+      else if (d.parser === 'pattern') { tryPattern(row, d.pattern); }
+
+      var keys = Object.keys(row.fields);
+      var box = el('parser-fields');
+      box.innerHTML = keys.map(function (k) {
+        return '<span class="field-chip"><span class="fk">' + esc(k) + '=</span>"' + esc(row.fields[k]) + '"</span>';
+      }).join('');
+      var chips = box.querySelectorAll('.field-chip');
+      if (RM || !window.anime) {
+        chips.forEach(function (c) { c.style.opacity = 1; c.style.transform = 'none'; });
+      } else {
+        anime({ targets: chips, opacity: [0, 1], translateY: [8, 0], delay: anime.stagger(70), duration: 350, easing: 'easeOutQuad' });
+      }
+      el('parser-post').innerHTML = d.post;
+    }
+
+    // local copies (mirror the engine's parser behavior) to dissect a single line
+    function tryJson(row) { try { var o = JSON.parse(row.line); Object.keys(o).forEach(function (k) { row.fields[k] = String(o[k]); }); } catch (e) { } }
+    function tryLogfmt(row) {
+      var re = /([A-Za-z_][A-Za-z0-9_.]*)=("(?:[^"\\]|\\.)*"|[^\s]+)/g, m;
+      while ((m = re.exec(row.line))) { var v = m[2]; if (v.charAt(0) === '"') v = v.slice(1, -1); row.fields[m[1]] = v; }
+    }
+    function tryPattern(row, pat) {
+      var out = '^', names = [], i = 0;
+      while (i < pat.length) {
+        if (pat[i] === '<') { var c = pat.indexOf('>', i); var nm = pat.slice(i + 1, c); names.push(nm === '_' ? null : nm); out += '(.+?)'; i = c + 1; }
+        else { out += pat[i].replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); i++; }
+      }
+      out += '$';
+      var mm = new RegExp(out).exec(row.line);
+      if (mm) for (var j = 0; j < names.length; j++) if (names[j]) row.fields[names[j]] = mm[j + 1];
+    }
+
+    tabs.addEventListener('click', function (e) {
+      var t = e.target.closest ? e.target.closest('.parser-tab') : null;
+      if (t) showTab(t.getAttribute('data-parser'));
+    });
+    el('parser-run').addEventListener('click', runParse);
+    showTab('json');
+  })();
+
+  // ============================================================
+  // 6. SECTION D — metric demo charts (lazy)
+  // ============================================================
+  (function () {
+    var DEMOS = [
+      { canvas: 'chart-rate', query: 'rate({app="nginx"}[5m])' },
+      { canvas: 'chart-count', query: 'count_over_time({app="nginx"} |= "500" [1h])' },
+      { canvas: 'chart-sum', query: 'sum(rate({app=~"nginx|worker"}[5m])) by (env)' },
+      { canvas: 'chart-bytes', query: 'bytes_rate({app="nginx"}[5m])' },
+      { canvas: 'chart-quant', query: 'histogram_quantile(0.95, sum(rate({app="payment-api"} | json | unwrap duration [5m])) by (le))' }
+    ];
+    var built = {};
+    function build(demo) {
+      if (built[demo.canvas]) return;
+      var cv = el(demo.canvas); if (!cv || !window.Chart) return;
+      var res = LogQL.run(demo.query);
+      if (!res.ok || res.type !== 'metric') return;
+      built[demo.canvas] = renderMetricChart(cv, res);
+    }
+    DEMOS.forEach(function (demo) {
+      var card = el(demo.canvas);
+      if (!card) return;
+      var section = card.closest ? card.closest('.metric-demo') : null;
+      S.onVisible(section || card, { enter: function () { build(demo); }, once: true, threshold: 0.2 });
+    });
+  })();
+
+  // shared metric chart renderer (used by Section D and the Lab)
+  function renderMetricChart(canvas, res) {
+    var fill = res.chartType === 'line' && res.series.length === 1 && (res.unit.indexOf('bytes') === 0);
+    var datasets = res.series.map(function (s) {
+      return {
+        label: s.label,
+        data: s.data,
+        borderColor: s.color,
+        backgroundColor: res.chartType === 'bar'
+          ? s.color
+          : (fill ? hexA(s.color, 0.22) : hexA(s.color, 0.12)),
+        fill: res.chartType === 'bar' ? true : fill,
+        tension: 0.3,
+        borderWidth: 2,
+        pointRadius: 0,
+        spanGaps: true
+      };
+    });
+    return new Chart(canvas.getContext('2d'), {
+      type: res.chartType,
+      data: { labels: res.labels, datasets: datasets },
+      options: {
+        responsive: true, maintainAspectRatio: false,
+        animation: { duration: chartAnim() },
+        interaction: { mode: 'index', intersect: false },
+        plugins: {
+          legend: { display: res.series.length > 1, labels: { boxWidth: 10, font: { size: 10 } } },
+          tooltip: { enabled: true }
+        },
+        scales: {
+          x: { grid: { color: 'rgba(48,54,61,0.5)' }, ticks: { maxRotation: 0, autoSkip: true, maxTicksLimit: 8 } },
+          y: { grid: { color: 'rgba(48,54,61,0.5)' }, beginAtZero: true, title: { display: true, text: res.unit } }
+        }
+      }
+    });
+  }
+  function hexA(hex, a) {
+    var h = hex.replace('#', '');
+    var r = parseInt(h.slice(0, 2), 16), g = parseInt(h.slice(2, 4), 16), b = parseInt(h.slice(4, 6), 16);
+    return 'rgba(' + r + ',' + g + ',' + b + ',' + a + ')';
+  }
+
+  // ============================================================
+  // 7. LAB — the playground
+  // ============================================================
+  (function () {
+    var input = el('lab-q'); if (!input) return;
+    var labChart = null;
+
+    var PRESETS = [
+      { q: '{app="nginx"}', d: 'Show all nginx logs' },
+      { q: '{app="nginx"} |= "500"', d: 'Nginx 5xx (substring)' },
+      { q: '{app="payment-api"} | json | level = "error"', d: 'Payment API errors (JSON)' },
+      { q: '{app="worker"} | logfmt | duration > 100', d: 'Slow worker jobs (logfmt)' },
+      { q: 'rate({app="nginx"}[5m])', d: 'Nginx request rate graph' },
+      { q: 'count_over_time({app="nginx"} |= "500" [1h])', d: 'Error count per hour' }
+    ];
+    el('lab-presets').innerHTML = PRESETS.map(function (p, i) {
+      return '<button class="preset-btn" data-i="' + i + '"><span class="pq">' + esc(p.q) + '</span><span class="pd">' + esc(p.d) + '</span></button>';
+    }).join('');
+    el('lab-presets').addEventListener('click', function (e) {
+      var b = e.target.closest ? e.target.closest('.preset-btn') : null;
+      if (!b) return;
+      input.value = PRESETS[+b.getAttribute('data-i')].q;
+      runQuery();
+    });
+
+    function setPlan(rows) {
+      el('lab-plan').innerHTML = rows.map(function (r) {
+        return '<li><span class="ep-k">' + esc(r[0]) + '</span><span class="ep-v">' + r[1] + '</span></li>';
+      }).join('');
+    }
+
+    function clearChart() {
+      if (labChart) { labChart.destroy(); labChart = null; }
+      el('lab-chart-wrap').classList.add('hidden');
+    }
+
+    function showError(res) {
+      clearChart();
+      var results = el('lab-results');
+      results.className = 'results empty';
+      results.textContent = '';
+      var out = el('lab-out');
+      if (res.unsupported) {
+        out.innerHTML = '<div class="unsup"><div class="u-title">Not simulated</div>' + esc(res.error) + '</div>';
+        setPlan([['Status', 'unsupported feature'], ['Query', esc(input.value)]]);
+      } else {
+        out.innerHTML = '<div class="unsup err-box"><div class="u-title">Parse error</div>' + esc(res.error) + '</div>';
+        setPlan([['Status', 'parse error'], ['Detail', esc(res.error)]]);
+      }
+      el('lab-narrate').classList.add('hidden');
+      el('narrate-toggle').setAttribute('aria-expanded', 'false');
+      el('narrate-toggle').textContent = '▸ How did this query run?';
+    }
+
+    function runQuery() {
+      var q = input.value;
+      var res = LogQL.run(q);
+      el('lab-out').innerHTML = '';
+      if (!res.ok) { showError(res); return; }
+
+      if (res.type === 'log') renderLog(q, res);
+      else renderMetric(q, res);
+    }
+
+    function lineTerms(ast) {
+      // collect positive line filters for highlighting
+      var terms = [];
+      (ast.pipeline || []).forEach(function (s) {
+        if (s.kind === 'line' && s.op === '|=') terms.push({ type: 'lit', val: s.match });
+        if (s.kind === 'line' && s.op === '|~') terms.push({ type: 're', val: s.match });
+      });
+      return terms;
+    }
+
+    function renderLog(q, res) {
+      clearChart();
+      renderResults(el('lab-results'), res.matched, { max: 40, terms: lineTerms(res.ast), emptyMsg: 'No lines matched this query.' });
+
+      var filterList = res.stageCounts.length
+        ? res.stageCounts.map(function (s) { return s.label; }).join('  ·  ')
+        : '(none)';
+      var streamsTouched = res.streams;
+      var estChunks = estimateChunks(res.matched, streamsTouched);
+      setPlan([
+        ['Streams matched', res.streams],
+        ['Pipeline stages', filterList],
+        ['Lines scanned', res.scanned || res.base.length],
+        ['Lines matched', res.matched.length],
+        ['Est. chunks fetched', estChunks]
+      ]);
+      buildNarration('log', q, res, estChunks);
+    }
+
+    function renderMetric(q, res) {
+      el('lab-results').className = 'results empty';
+      el('lab-results').textContent = 'Metric query — see the chart above.';
+      el('lab-chart-wrap').classList.remove('hidden');
+      if (labChart) { labChart.destroy(); labChart = null; }
+      labChart = renderMetricChart(el('lab-chart'), res);
+
+      var matched = res.logRes.matched.length;
+      var streams = res.logRes.streams;
+      var estChunks = estimateChunks(res.logRes.matched, streams);
+      var series = res.series.map(function (s) { return s.label; }).join(', ');
+      setPlan([
+        ['Query type', 'metric (' + res.rangeNode.func + ')'],
+        ['Streams matched', streams],
+        ['Lines aggregated', matched],
+        ['Output series', res.series.length + ' (' + esc(series) + ')'],
+        ['Bucket / step', Math.round(res.stepSec) + 's'],
+        ['Est. chunks fetched', estChunks]
+      ]);
+      buildNarration('metric', q, res, estChunks);
+    }
+
+    function estimateChunks(rows, streams) {
+      // estimate: ~40 lines per chunk per stream within the time range
+      var perStream = {};
+      rows.forEach(function (r) { var k = LogQL.streamKey(r.labels || (r.ref ? r.ref.labels : {})); perStream[k] = (perStream[k] || 0) + 1; });
+      var total = 0;
+      Object.keys(perStream).forEach(function (k) { total += Math.max(1, Math.ceil(perStream[k] / 40)); });
+      return total || (streams || 0);
+    }
+
+    function buildNarration(kind, q, res, estChunks) {
+      var box = el('lab-narrate');
+      var html = '';
+      if (kind === 'log') {
+        var sel = '{' + res.ast.selector.map(function (m) { return m.label + m.op + '"' + m.value + '"'; }).join(', ') + '}';
+        html += 'Your query <code>' + esc(q) + '</code> first used the selector <code>' + esc(sel) + '</code> to pick streams from the <strong>index</strong> — that matched <strong>' + res.streams + '</strong> stream(s) and <strong>' + res.base.length + '</strong> log lines in the 6-hour window. ';
+        if (res.stageCounts.length) {
+          html += 'Then the pipeline ran in order: ';
+          var prev = res.base.length;
+          html += res.stageCounts.map(function (s) {
+            var phrase;
+            if (s.kind === 'line') phrase = 'line filter <code>' + esc(s.label) + '</code> scanned the raw text and kept <strong>' + s.count + '</strong>';
+            else if (s.kind === 'parser') phrase = 'parser <code>' + esc(s.label) + '</code> extracted fields from each line (still <strong>' + s.count + '</strong>)';
+            else if (s.kind === 'labelfilter') phrase = 'field filter <code>' + esc(s.label) + '</code> kept <strong>' + s.count + '</strong>';
+            else if (s.kind === 'unwrap') phrase = '<code>' + esc(s.label) + '</code> marked a numeric field';
+            prev = s.count;
+            return phrase;
+          }).join('; ') + '. ';
+        } else {
+          html += 'There was no pipeline, so all matching lines are returned. ';
+        }
+        html += '<br><br>In real Loki this becomes: look up the selector\'s posting lists in the TSDB index → intersect them → read chunk metadata → fetch roughly <strong>' + estChunks + '</strong> chunk(s) → decompress → apply the pipeline. The index work is milliseconds; fetching and scanning chunks is the expensive part, which is why a selective <code>|=</code> early in the pipeline matters.';
+      } else {
+        html += 'Your metric query <code>' + esc(q) + '</code> is built on the log selector inside it. That inner query matched <strong>' + res.logRes.matched.length + '</strong> lines across <strong>' + res.logRes.streams + '</strong> stream(s). ';
+        html += 'The engine then bucketed those lines into ' + res.labels.length + ' windows of ~' + Math.round(res.stepSec) + 's each and computed <code>' + esc(res.rangeNode.func) + '</code> per bucket';
+        if (res.acc.agg) html += ', then applied <code>' + esc(res.acc.agg.func) + (res.acc.agg.by ? ' by (' + res.acc.agg.by.labels.join(',') + ')' : '') + '</code>';
+        if (res.acc.quantile != null) html += ', then computed quantiles of the unwrapped values';
+        html += ', producing <strong>' + res.series.length + '</strong> time series. ';
+        html += '<br><br>In real Loki, Dynamic Query Sharding (Chapter 7) would read chunk size metadata from the TSDB index to decide how many shards to run in parallel — here an estimated <strong>' + estChunks + '</strong> chunk(s) of data are touched.';
+      }
+      box.innerHTML = html;
+    }
+
+    el('narrate-toggle').addEventListener('click', function () {
+      var box = el('lab-narrate');
+      var open = box.classList.toggle('hidden') === false;
+      this.setAttribute('aria-expanded', String(open));
+      this.textContent = (open ? '▾' : '▸') + ' How did this query run?';
+    });
+
+    el('lab-run').addEventListener('click', runQuery);
+    input.addEventListener('keydown', function (e) { if (e.key === 'Enter') runQuery(); });
+
+    // initial run when the lab scrolls into view
+    S.onVisible('#lab', { enter: function () { runQuery(); }, once: true, threshold: 0.15 });
+  })();
+
+  // ============================================================
+  // Tippy tooltips for operator explanations
+  // ============================================================
+  if (window.tippy) {
+    tippy('.op-btn', {
+      theme: 'loki', allowHTML: true, delay: [120, 0],
+      content: function (ref) {
+        var op = ref.getAttribute('data-op');
+        var map = {
+          '=': 'Exact match. The label value must equal this string.',
+          '!=': 'Not equal. Excludes streams with this exact value.',
+          '=~': 'Regex match — anchored to the whole value (^(?:...)$).',
+          '!~': 'Negative regex — excludes values matching the pattern.'
+        };
+        return map[op] || op;
+      }
+    });
+  }
+  </script>
+</body>
+</html>
